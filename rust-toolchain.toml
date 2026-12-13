@@ -1,0 +1,5 @@
+[toolchain]
+# GPUI tracks the latest stable Rust; bump together with GPUI.
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

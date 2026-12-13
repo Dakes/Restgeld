@@ -1,0 +1,639 @@
+//! Import flow (statement-import, accounts): read files in the background, ask for unknown
+//! accounts, store each file atomically, link transfers, refresh the cached ledger.
+
+use std::{collections::VecDeque, path::PathBuf};
+
+use gpui::{AppContext as _, Context, Entity, SharedString};
+use restgeld_camt::{Inputs, Statement};
+use restgeld_core::{Account, AccountId, AccountKind, Balance, Currency, Transaction};
+use restgeld_store::{ImportBatch, NewAccount, SettlementCandidate, Store, StoreError};
+use rust_i18n::t;
+
+use crate::{
+    app::{FocusTarget, RestgeldApp},
+    errors,
+    text_input::TextInput,
+};
+
+/// Everything the screens show from the database, reloaded after each change. Every field but
+/// `foreign` holds only accounts in the app's currency and their data, so nothing can add an
+/// amount of another currency (currency: Accounts in another currency).
+#[derive(Debug, Default, Clone)]
+pub struct Ledger {
+    pub accounts: Vec<Account>,
+    pub balances: Vec<(AccountId, Option<Balance>)>,
+    pub last_imports: Vec<(AccountId, Option<String>)>,
+    pub transactions: Vec<Transaction>,
+    pub settlement_candidates: Vec<SettlementCandidate>,
+    /// Accounts in another currency: shown on "Accounts" only.
+    pub foreign: Vec<ForeignAccount>,
+}
+
+/// An account whose currency is not the app's, with what its card shows.
+#[derive(Debug, Clone)]
+pub struct ForeignAccount {
+    pub account: Account,
+    pub balance: Option<Balance>,
+    pub transactions: usize,
+    /// Planned entries that would go with it when it is deleted.
+    pub planned: usize,
+}
+
+impl Ledger {
+    pub fn load(store: &Store, currency: Currency) -> Result<Self, StoreError> {
+        let (accounts, other): (Vec<Account>, Vec<Account>) =
+            store.accounts()?.into_iter().partition(|a| a.currency == currency.code());
+        let counted = |id: AccountId| accounts.iter().any(|a| a.id == id);
+        let balances =
+            accounts.iter().map(|a| Ok((a.id, store.current_balance(a.id)?))).collect::<Result<_, StoreError>>()?;
+        let last_imports =
+            accounts.iter().map(|a| Ok((a.id, store.last_import(a.id)?))).collect::<Result<_, StoreError>>()?;
+        let planned = if other.is_empty() { vec![] } else { store.planned_entries()? };
+        let foreign = other
+            .into_iter()
+            .map(|account| {
+                Ok(ForeignAccount {
+                    balance: store.current_balance(account.id)?,
+                    transactions: store.transaction_count(account.id)?,
+                    planned: planned.iter().filter(|r| r.entry.account == account.id).count(),
+                    account,
+                })
+            })
+            .collect::<Result<_, StoreError>>()?;
+        let mut transactions = store.transactions(None)?;
+        transactions.retain(|t| counted(t.account_id));
+        let mut settlement_candidates = store.settlement_candidates()?;
+        settlement_candidates.retain(|c| counted(c.card_account));
+        Ok(Self { accounts, balances, last_imports, transactions, settlement_candidates, foreign })
+    }
+
+    pub fn account(&self, id: AccountId) -> Option<&Account> {
+        self.accounts.iter().find(|a| a.id == id)
+    }
+
+    pub fn balance(&self, id: AccountId) -> Option<Balance> {
+        self.balances.iter().find(|(a, _)| *a == id).and_then(|(_, b)| *b)
+    }
+
+    pub fn last_import(&self, id: AccountId) -> Option<&str> {
+        self.last_imports.iter().find(|(a, _)| *a == id).and_then(|(_, d)| d.as_deref())
+    }
+}
+
+/// One line of the import result list: a loose XML file or a whole ZIP.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportResultRow {
+    pub name: String,
+    pub inner_files: usize,
+    pub accounts: Vec<String>,
+    pub read: usize,
+    pub new: usize,
+    pub duplicate: usize,
+    pub pending_skipped: usize,
+    pub skipped: usize,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug)]
+struct Queued {
+    row: usize,
+    file_name: String,
+    archive_name: Option<String>,
+    sha256: String,
+    statement: Statement,
+}
+
+/// What a run of stored statements gives back to the UI thread.
+struct Stored {
+    /// Per statement: result row, account name, counts or the error text.
+    files: Vec<(usize, String, Result<restgeld_store::ImportCounts, String>)>,
+    linked: usize,
+    /// Linking after the last statement failed.
+    failed: Option<StoreError>,
+    /// The ledger read after the last statement.
+    ledger: Option<Ledger>,
+}
+
+impl Stored {
+    /// The second connection could not be opened: every statement of the run says why.
+    fn not_opened(run: Vec<(Account, Queued)>, e: &StoreError) -> Self {
+        let files = run
+            .into_iter()
+            .map(|(account, q)| (q.row, account.name, Err(format!("{}: {}", q.file_name, errors::store_error(e)))))
+            .collect();
+        Self { files, linked: 0, failed: None, ledger: None }
+    }
+}
+
+/// Stores each statement of `run` as one batch. After the last statement of the import
+/// (`finish`) a card without settlement account gets the only checking account of its currency,
+/// transfers are linked and the ledger is read.
+fn store_run(store: &mut Store, run: Vec<(Account, Queued)>, finish: bool, currency: Currency) -> Stored {
+    let files = run
+        .into_iter()
+        .map(|(account, q)| {
+            let batch = ImportBatch {
+                file_name: &q.file_name,
+                archive_name: q.archive_name.as_deref(),
+                file_sha256: &q.sha256,
+                created_at: q.statement.created.as_deref(),
+                balances: &q.statement.balances,
+                transactions: &q.statement.transactions,
+                pending_skipped: q.statement.skipped_pending,
+            };
+            let result = store
+                .import_batch(account.id, &batch)
+                .map_err(|e| format!("{}: {}", q.file_name, errors::store_error(&e)));
+            (q.row, account.name, result)
+        })
+        .collect();
+    let mut stored = Stored { files, linked: 0, failed: None, ledger: None };
+    if !finish {
+        return stored;
+    }
+    let settled = store.accounts().and_then(|accounts| {
+        for card in accounts.iter().filter(|a| a.kind == AccountKind::CreditCard && a.settlement_account.is_none()) {
+            let checking: Vec<AccountId> = accounts
+                .iter()
+                .filter(|a| a.kind == AccountKind::Checking && a.currency == card.currency)
+                .map(|a| a.id)
+                .collect();
+            if let [only] = checking[..] {
+                store.set_settlement_account(card.id, Some(only))?;
+            }
+        }
+        Ok(())
+    });
+    match settled.and_then(|()| store.link_transfers()) {
+        Ok(n) => stored.linked = n,
+        Err(e) => stored.failed = Some(e),
+    }
+    stored.ledger = Ledger::load(store, currency).ok();
+    stored
+}
+
+/// Inline "Rename" form on an account card.
+#[allow(missing_debug_implementations)] // holds a GPUI subscription
+pub struct RenameForm {
+    pub account: AccountId,
+    pub input: Entity<TextInput>,
+    _sub: gpui::Subscription,
+}
+
+/// The "new account" dialog (accounts: New account dialog).
+#[derive(Debug)]
+pub struct NewAccountDraft {
+    pub identifier: String,
+    pub name: Entity<TextInput>,
+    pub kind: AccountKind,
+    pub settlement: Option<AccountId>,
+    /// The generated name; while the field still holds it, a kind change renames too.
+    pub default_name: String,
+    /// Names of the existing accounts (for numbering).
+    pub taken: Vec<String>,
+    /// Checking accounts that can settle a card, including ones created earlier in this import.
+    pub checking: Vec<(AccountId, String)>,
+    /// More unknown accounts follow in this import (one of them may be the checking account).
+    pub more_unknown: bool,
+    /// From the file (currency: Account currency).
+    pub currency: Currency,
+}
+
+#[derive(Debug, Default)]
+pub struct ImportSession {
+    queue: VecDeque<Queued>,
+    pub rows: Vec<ImportResultRow>,
+    pub transfers_linked: usize,
+    pub running: bool,
+    pub asking: Option<NewAccountDraft>,
+}
+
+impl ImportSession {
+    fn row_for(&mut self, name: &str) -> usize {
+        if let Some(i) = self.rows.iter().position(|r| r.name == name) {
+            return i;
+        }
+        self.rows.push(ImportResultRow { name: name.to_owned(), ..ImportResultRow::default() });
+        self.rows.len() - 1
+    }
+
+    /// Queues the statements in the app's `currency`; one in another currency is reported and
+    /// left out (currency: Import in the app's currency).
+    fn fill(&mut self, inputs: Inputs, currency: Currency) {
+        for f in inputs.failures {
+            let i = self.row_for(&f.file_name);
+            self.rows[i].errors.push(errors::unreadable_file(&f.error));
+        }
+        for doc in inputs.documents {
+            let label = doc.archive_name.clone().unwrap_or_else(|| doc.file_name.clone());
+            let i = self.row_for(&label);
+            if doc.archive_name.is_some() {
+                self.rows[i].inner_files += 1;
+            }
+            match doc.result {
+                Err(e) => self.rows[i].errors.push(format!("{}: {}", doc.file_name, errors::camt_error(&e))),
+                Ok(statements) => {
+                    for statement in statements {
+                        if let Some(other) = statement.currency.filter(|c| *c != currency) {
+                            let text = t!(
+                                "import.other_currency",
+                                file = doc.file_name,
+                                currency = other.code(),
+                                setting = currency.code()
+                            );
+                            self.rows[i].errors.push(text.into_owned());
+                            continue;
+                        }
+                        self.queue.push_back(Queued {
+                            row: i,
+                            file_name: doc.file_name.clone(),
+                            archive_name: doc.archive_name.clone(),
+                            sha256: doc.sha256.clone(),
+                            statement,
+                        });
+                    }
+                }
+            }
+        }
+        // Ask for checking accounts before cards, so a new card can pick its settlement
+        // account right away. The sort is stable: files keep their order otherwise.
+        self.queue.make_contiguous().sort_by_key(|q| guess_kind(&q.statement.transactions) == AccountKind::CreditCard);
+    }
+}
+
+/// Kind a new account most likely has: GLS card exports carry no counterparty IBANs and hardly
+/// any credits (only the monthly settlement).
+pub fn guess_kind(transactions: &[restgeld_core::TransactionData]) -> AccountKind {
+    let n = transactions.len();
+    let credits = transactions.iter().filter(|t| !t.amount.is_negative()).count();
+    if n >= 3 && credits * 4 < n && transactions.iter().all(|t| t.counterparty_iban.is_none()) {
+        AccountKind::CreditCard
+    } else {
+        AccountKind::Checking
+    }
+}
+
+/// The kind's name in the UI language ("Checking", "Credit card", "Other"), numbered from 2
+/// when the name is taken.
+pub fn default_account_name(kind: AccountKind, taken: &[String]) -> String {
+    let base = crate::screens::accounts::kind_label(kind);
+    if !taken.contains(&base) {
+        return base;
+    }
+    // At most `taken.len()` names can be in the way.
+    (2..=taken.len() + 2)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| !taken.contains(name))
+        .expect("one of len + 1 numbers is free")
+}
+
+impl RestgeldApp {
+    /// Reloads everything the screens show from the database. On an error the screens keep what
+    /// they showed, with a notice, instead of an empty ledger that looks like lost data.
+    pub fn reload_ledger(&mut self) {
+        if let Some(store) = &self.store {
+            match Ledger::load(store, self.settings.currency) {
+                Ok(ledger) => self.ledger = ledger,
+                Err(e) => self.report_store_error("cannot load data", &e),
+            }
+        }
+        self.after_data_change();
+    }
+
+    /// Starts an import of the given files (dialog selection or drop).
+    pub fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() || self.import.running {
+            return;
+        }
+        self.import = ImportSession { running: true, ..ImportSession::default() };
+        cx.notify();
+        let task = cx.background_spawn(async move { restgeld_camt::read_paths(&paths) });
+        cx.spawn(async move |this, cx| {
+            let inputs = task.await;
+            let _ = this.update(cx, |this, cx| this.import_inputs(inputs, cx));
+        })
+        .detach();
+    }
+
+    /// Continues an import with files already read: queue their statements and store them,
+    /// asking for unknown accounts on the way.
+    pub fn import_inputs(&mut self, inputs: Inputs, cx: &mut Context<Self>) {
+        self.import.running = true;
+        self.import.fill(inputs, self.currency());
+        self.process_import_queue(cx);
+    }
+
+    /// Opens the system file dialog (multi-select).
+    pub fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(t!("accounts.pick").to_string().into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |this, cx| this.import_paths(paths, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Imports queued statements until one needs a new-account answer. The questions stay on
+    /// this thread; statements of known accounts are stored, transfers linked and the ledger
+    /// read on the background executor with a second connection, so a large export does not
+    /// freeze the window.
+    pub fn process_import_queue(&mut self, cx: &mut Context<Self>) {
+        let currency = self.currency();
+        let Some(store) = self.store.as_ref() else { return };
+        let mut run: Vec<(Account, Queued)> = Vec::new();
+        while let Some(q) = self.import.queue.front() {
+            match store.account_by_identifier(&q.statement.account_identifier) {
+                // The account was made in another currency: its file would mix two.
+                Ok(Some(account)) if q.statement.currency.is_some_and(|c| c.code() != account.currency) => {
+                    let q = self.import.queue.pop_front().expect("front exists");
+                    let text = t!(
+                        "import.account_currency",
+                        file = q.file_name,
+                        account = account.name,
+                        account_currency = account.currency,
+                        currency = currency.code()
+                    );
+                    self.import.rows[q.row].errors.push(text.into_owned());
+                }
+                Ok(Some(account)) => {
+                    let q = self.import.queue.pop_front().expect("front exists");
+                    run.push((account, q));
+                }
+                // Store what is known first; the question comes when that is done.
+                Ok(None) if !run.is_empty() => break,
+                Ok(None) => {
+                    if self.import.asking.is_none() {
+                        let ident = q.statement.account_identifier.clone();
+                        let kind = guess_kind(&q.statement.transactions);
+                        // Without amounts a statement names no currency; then it is the app's.
+                        let account_currency = q.statement.currency.unwrap_or(currency);
+                        let accounts = store.accounts().unwrap_or_default();
+                        let taken: Vec<String> = accounts.iter().map(|a| a.name.clone()).collect();
+                        let prefill = default_account_name(kind, &taken);
+                        // Read from the store, not the cached ledger: accounts created earlier in
+                        // this import must be offered right away.
+                        let checking: Vec<(AccountId, String)> = accounts
+                            .iter()
+                            .filter(|a| a.kind == AccountKind::Checking && a.currency == account_currency.code())
+                            .map(|a| (a.id, a.name.clone()))
+                            .collect();
+                        let settlement = checking.first().map(|(id, _)| *id);
+                        // Another unknown account still waiting in this import may be the
+                        // checking account: then "none yet" is not worth a word.
+                        let more_unknown = self.import.queue.iter().any(|o| {
+                            o.statement.account_identifier != ident
+                                && matches!(store.account_by_identifier(&o.statement.account_identifier), Ok(None))
+                        });
+                        let name = cx.new(|cx| {
+                            let mut input =
+                                TextInput::plain(t!("accounts.new.name").to_string(), "new-account-name", cx);
+                            input.set_text(prefill.clone(), cx);
+                            input
+                        });
+                        self.import.asking = Some(NewAccountDraft {
+                            identifier: ident,
+                            name,
+                            kind,
+                            settlement,
+                            default_name: prefill,
+                            taken,
+                            checking,
+                            more_unknown,
+                            currency: account_currency,
+                        });
+                        self.focus_new_account = true;
+                    }
+                    cx.notify();
+                    return;
+                }
+                Err(e) => {
+                    let q = self.import.queue.pop_front().expect("front exists");
+                    self.import.rows[q.row].errors.push(errors::store_error(&e));
+                }
+            }
+        }
+        let finish = self.import.queue.is_empty();
+        let Some(opener) = store.opener() else {
+            // An in-memory database has no second connection.
+            let Some(store) = self.store.as_mut() else { return };
+            let stored = store_run(store, run, finish, currency);
+            self.after_stored(stored, finish, cx);
+            return;
+        };
+        let task = cx.background_spawn(async move {
+            match opener.open() {
+                Ok(mut worker) => store_run(&mut worker, run, finish, currency),
+                Err(e) => Stored::not_opened(run, &e),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let stored = task.await;
+            let _ = this.update(cx, |this, cx| this.after_stored(stored, finish, cx));
+        })
+        .detach();
+    }
+
+    /// Takes over what the background run stored, then asks the next question or finishes.
+    fn after_stored(&mut self, stored: Stored, finish: bool, cx: &mut Context<Self>) {
+        for (row, account, result) in stored.files {
+            let row = &mut self.import.rows[row];
+            match result {
+                Ok(c) => {
+                    row.read += c.read;
+                    row.new += c.new;
+                    row.duplicate += c.duplicate;
+                    row.pending_skipped += c.pending_skipped;
+                    if !row.accounts.contains(&account) {
+                        row.accounts.push(account);
+                    }
+                }
+                Err(message) => row.errors.push(message),
+            }
+        }
+        self.import.transfers_linked += stored.linked;
+        if let Some(e) = stored.failed {
+            self.report_store_error("linking accounts after the import failed", &e);
+        }
+        if !finish {
+            self.process_import_queue(cx);
+            return;
+        }
+        self.import.running = false;
+        match stored.ledger {
+            Some(ledger) => {
+                self.ledger = ledger;
+                self.after_data_change();
+            }
+            None => self.reload_ledger(),
+        }
+        cx.notify();
+    }
+
+    /// The new-account dialog was confirmed.
+    pub fn confirm_new_account(&mut self, cx: &mut Context<Self>) {
+        let (Some(draft), Some(store)) = (self.import.asking.take(), self.store.as_ref()) else { return };
+        self.focus_request = Some(FocusTarget::Root);
+        let name = draft.name.read(cx).text().trim().to_owned();
+        let name = if name.is_empty() { draft.identifier.clone() } else { name };
+        let new = NewAccount {
+            identifier: draft.identifier,
+            name,
+            kind: draft.kind,
+            settlement_account: if draft.kind == AccountKind::CreditCard { draft.settlement } else { None },
+            currency: draft.currency,
+        };
+        if let Err(e) = store.create_account(&new) {
+            // Without the account its statements cannot be stored: skip them, say why.
+            self.report_store_error("cannot create account", &e);
+            self.import.asking = None;
+            let mut keep = VecDeque::new();
+            while let Some(q) = self.import.queue.pop_front() {
+                if q.statement.account_identifier == new.identifier {
+                    self.import.rows[q.row].errors.push(errors::store_error(&e));
+                } else {
+                    keep.push_back(q);
+                }
+            }
+            self.import.queue = keep;
+        }
+        self.process_import_queue(cx);
+    }
+
+    /// Cancelling skips every queued statement of that account (statement reported as skipped).
+    pub fn cancel_new_account(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.import.asking.take() else { return };
+        self.focus_request = Some(FocusTarget::Root);
+        let mut keep = VecDeque::new();
+        while let Some(q) = self.import.queue.pop_front() {
+            if q.statement.account_identifier == draft.identifier {
+                self.import.rows[q.row].skipped += 1;
+            } else {
+                keep.push_back(q);
+            }
+        }
+        self.import.queue = keep;
+        self.process_import_queue(cx);
+    }
+
+    pub fn set_draft_kind(&mut self, kind: AccountKind, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.import.asking {
+            d.kind = kind;
+            if d.name.read(cx).text().trim() == d.default_name {
+                d.default_name = default_account_name(kind, &d.taken);
+                let name = d.default_name.clone();
+                d.name.update(cx, |i, cx| i.set_text(name, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    /// "Rename" on an account card.
+    pub fn open_rename(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let current = self
+            .ledger
+            .account(account)
+            .or_else(|| self.ledger.foreign.iter().map(|f| &f.account).find(|a| a.id == account))
+            .map_or_else(String::new, |a| a.name.clone());
+        let input = cx.new(|cx| {
+            let mut i = TextInput::plain(t!("accounts.new.name").to_string(), "rename-input", cx);
+            i.set_text(current, cx);
+            i
+        });
+        let sub = cx.subscribe(&input, |this, _, ev: &crate::text_input::TextInputEvent, cx| {
+            if *ev == crate::text_input::TextInputEvent::Submit {
+                this.save_rename(cx);
+            }
+        });
+        self.rename = Some(RenameForm { account, input, _sub: sub });
+        self.focus_rename = true;
+        cx.notify();
+    }
+
+    pub fn save_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.rename.take() else { return };
+        let name = form.input.read(cx).text().trim().to_owned();
+        if !name.is_empty()
+            && let Some(Err(e)) = self.store.as_ref().map(|s| s.rename_account(form.account, &name))
+        {
+            self.report_store_error("cannot rename account", &e);
+        }
+        self.focus_request = Some(FocusTarget::Root);
+        self.reload_ledger();
+        cx.notify();
+    }
+
+    pub fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.rename = None;
+        self.focus_request = Some(FocusTarget::Root);
+        cx.notify();
+    }
+
+    /// Chooses the account that settles a card, also after the card was created.
+    pub fn set_card_settlement(&mut self, card: AccountId, settlement: AccountId, cx: &mut Context<Self>) {
+        if let Some(store) = self.store.as_mut()
+            && let Err(e) = store.set_settlement_account(card, Some(settlement)).and_then(|()| store.link_transfers())
+        {
+            self.report_store_error("cannot set the settlement account", &e);
+        }
+        self.reload_ledger();
+        cx.notify();
+    }
+
+    pub fn set_draft_settlement(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.import.asking {
+            d.settlement = Some(account);
+            cx.notify();
+        }
+    }
+
+    pub fn confirm_settlement_candidate(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(c) = self.ledger.settlement_candidates.get(index).cloned() else { return };
+        if let Some(store) = self.store.as_mut()
+            && let Err(e) = store.confirm_settlement(&c)
+        {
+            self.report_store_error("cannot confirm settlement", &e);
+        }
+        self.reload_ledger();
+        cx.notify();
+    }
+
+    pub fn reject_settlement_candidate(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(c) = self.ledger.settlement_candidates.get(index).cloned() else { return };
+        if let Some(store) = self.store.as_mut()
+            && let Err(e) = store.unlink_transfer(c.debit.id)
+        {
+            self.report_store_error("cannot dismiss settlement", &e);
+        }
+        self.reload_ledger();
+        cx.notify();
+    }
+
+    pub fn delete_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        if let Some(store) = self.store.as_mut()
+            && let Err(e) = store.delete_account(id)
+        {
+            self.report_store_error("cannot delete account", &e);
+        }
+        self.confirm_delete = None;
+        self.reload_ledger();
+        cx.notify();
+    }
+
+    /// Result line text, e.g. "214 transactions, 12 new, 202 already present".
+    pub fn result_summary(row: &ImportResultRow) -> SharedString {
+        let mut parts = vec![t!("import.result", read = row.read, new = row.new, dup = row.duplicate).to_string()];
+        if row.pending_skipped > 0 {
+            parts.push(t!("import.pending", n = row.pending_skipped).to_string());
+        }
+        if row.skipped > 0 {
+            parts.push(t!("import.skipped", n = row.skipped).to_string());
+        }
+        parts.join(", ").into()
+    }
+}

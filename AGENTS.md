@@ -1,0 +1,134 @@
+# AGENTS
+
+Guidelines for anyone (human or AI agent) changing this repo.
+
+## Standard
+
+restgeld holds people's bank data and tells them how much money they can spend. A wrong number or
+a lost booking costs real money. Everything must be correct and tested: no temporary changes, no
+workarounds, no silent fallbacks. Do it right the first time, even if it takes more effort.
+
+If something is unclear, don't guess: ask. Ask before deciding anything consequential and
+under-specified (schema and settings names, UI wording, a larger feature), also inside an
+autonomous loop.
+
+## Working time
+
+You are an AI system: don't think in human time. Finish a task instead of leaving follow-ups that
+could be done right away.
+
+## Principles, in priority order
+
+1. **Privacy.** Data never leaves the computer: no network access (the planned FinTS sync talks to
+   the user's bank only), no telemetry. Never log names, IBANs, amounts, remittance texts or
+   passwords.
+2. **Correct money.** Integer cents (`i64`), never floating point. "Free to spend" uses the
+   cautious case.
+3. **User data survives every update:** databases and settings files of older versions keep
+   working.
+4. **Snappy.** Heavy work never blocks the UI thread; motion uses the constants in
+   `crates/restgeld/src/motion.rs` (80 to 200 ms for answers to a click).
+5. **Few dependencies, boring code.** A few lines of our own beat a crate for small things.
+
+## Real bank data
+
+Real exports live in `testdata/private/` (git-ignored). Agents never open, print or read them into
+context; check them only with tools that print counts and shapes
+(`crates/restgeld/examples/check_import.rs`, `crates/restgeld-camt/examples/check_files.rs`).
+Nothing from real data goes into code, tests, fixtures, docs or commit messages: use invented
+names, IBANs, amounts and references (`Erika Mustermann`, `1234567890123`).
+
+## Spec-driven development
+
+Work goes through OpenSpec in `openspec/`: propose, review, apply, archive. No feature code
+without an accepted change; if implementation shows the spec is wrong, update the change first.
+`openspec/config.yaml` holds the project context.
+
+A feature change updates the whole path together: core logic, store, UI, both locale files,
+specs, tests, and README and CHANGELOG when users see it.
+
+## Change checklists
+
+**Database and settings**
+
+- Never edit a released migration (`RELEASED` in `crates/restgeld-store/src/db.rs` pins their
+  hashes). A schema change is a new file in `crates/restgeld-store/src/migrations/` appended to
+  `MIGRATIONS`; when it ships, its hash goes into `RELEASED`.
+- Renamed settings keys still read the old key.
+
+**UI text**
+
+- Every string goes into the German and the English file under `crates/restgeld/locales/`;
+  German is the reference. English text is plain English, German plain German (common
+  anglicisms are fine). No hard-coded strings.
+
+**Detection and forecast**
+
+- General rules only, never tuned to one merchant or account. Compare `check_import` output
+  before and after, and add a test with invented data for each case a change fixes.
+
+**Screens**
+
+- When a screen changes visibly, retake the README screenshots in `docs/screenshots/` from
+  `--demo` before the next release; keep the file names.
+
+**Bank formats**
+
+- A new format or bank quirk gets an invented fixture in `crates/restgeld-camt/tests/fixtures/`
+  with the same shape, never a real export.
+
+**Dependencies**
+
+- Give a one-line reason in the change; default features off unless needed.
+
+**Packaging**
+
+- A file compiled into a crate (`include_str!`, `include_bytes!`) that is not a migration, locale
+  or font must also pass the source filter in `flake.nix`; otherwise only `nix build` fails.
+
+## Languages
+
+Code, comments, identifiers, commit messages, specs and docs are English. The UI ships German and
+English and follows the system language on first start.
+
+## Comments
+
+Inline comments: 2 lines max, 1 preferred. Explain the _why_ the code can't show (a gotcha, a
+constraint, a rejected alternative); don't restate the code. Doc comments (`///`) are exempt.
+Docs follow the same idea: top-level info only, nothing a reader learns from the files.
+
+## Development environment
+
+The maintainer's host runs NixOS; agents usually run in a non-Nix sandbox. Both must work: the
+toolchain is pinned once in `rust-toolchain.toml` and used by the flake devShell and rustup.
+OpenSpec runs via `npx @fission-ai/openspec`. The app needs Vulkan; headless runs work with Mesa
+lavapipe. Test with `cargo run -p restgeld` (`-- --demo` for invented data, `--data-dir <path>`
+for a scratch database); don't build an AppImage for that.
+
+## Releases
+
+Tags are `v<version>` (`v0.1.0`) and equal the workspace version in `Cargo.toml`; every release
+has a `CHANGELOG.md` entry. Agents never push tags or create releases.
+
+## Git
+
+- Commit to the checked-out branch; never create a branch unless asked.
+- Never amend, reset or rewrite a pushed commit; add a new one on top.
+- Pushing is the maintainer's call.
+
+## Publishing
+
+Never publish anything to claude.ai (e.g. via the Artifact tool) unless the maintainer explicitly
+asks for it in that conversation.
+
+## Before finishing a change
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+npx @fission-ai/openspec validate --all --strict
+```
+
+If the change affects a screen, also check it in the running app
+(`cargo run -p restgeld -- --demo`), in both languages if text changed.

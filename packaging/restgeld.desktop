@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=restgeld
+GenericName=Balance forecast
+GenericName[de]=Kontostand-Vorhersage
+Comment=How much money is free to spend, from your bank account history
+Comment[de]=Wie viel Geld frei ist, aus deinem Kontoverlauf berechnet
+Exec=restgeld
+Icon=restgeld
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=restgeld

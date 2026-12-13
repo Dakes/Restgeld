@@ -1,0 +1,23 @@
+[package]
+name = "restgeld-camt"
+description = "Reads ISO 20022 CAMT.052/.053 bank statements for restgeld"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+restgeld-core.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+roxmltree = "0.21"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+sha2 = "0.11"
+encoding_rs = "0.8"
+
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true

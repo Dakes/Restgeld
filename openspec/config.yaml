@@ -1,0 +1,52 @@
+schema: spec-driven
+
+context: |
+  restgeld is a GPL-3.0 desktop app (Rust + GPUI) that forecasts the balance of the user's
+  bank accounts 12 months ahead and answers "how much can I spend or invest now without it
+  getting tight". Write all OpenSpec artifacts, code, identifiers and commits in English.
+  The GUI ships German and English; German is the reference text, the initial language
+  follows the system locale (German for de*, English otherwise).
+  Linux first (Wayland, niri, KDE, GNOME); nothing may block a later Windows build.
+  Money is always integer cents (i64), never floating point.
+  Released schema migrations are frozen: a schema change is a new migration appended in
+  crates/restgeld-store/src/db.rs, never an edit of an existing one; existing user data must
+  survive every update (settings keys too).
+  Animations must be snappy (about 100-200 ms); no slow or sliding decorative motion.
+  The approved UI mockup is mockups/ui-v2.html; screens follow it unless a spec says otherwise.
+  Keep requirement text under 500 characters (openspec validate --strict).
+
+rules:
+  tasks:
+    - Every task that adds behaviour names the test that proves it
+    - Keep the domain crates free of GPUI so they stay testable headless
+
+# Project context (optional)
+# Add only constraints that should guide OpenSpec artifacts and workflows.
+# Include constraints an agent cannot infer by reading the code.
+# Keep general project documentation and discoverable codebase facts out.
+# Example:
+#   context: |
+#     Designs and tasks must cover Windows, macOS, and Linux
+#     Write all artifacts in Spanish
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing

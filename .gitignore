@@ -1,0 +1,15 @@
+# test data
+/testdata/private/
+
+# Build outputs
+target/
+/result
+/result-*
+
+# Tooling
+/.direnv/
+/.superpowers/
+/.claude/
+/.agents/
+/.idea/
+*.AppImage
