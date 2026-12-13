@@ -182,7 +182,8 @@ the same for Nix, the AppImage and Windows; the vendored OpenSSL needs `perl` at
   `OFL-InstrumentSans.txt`. Data and settings go to `%APPDATA%\restgeld\data` and `\config`
   (`directories`). Unsigned, so SmartScreen warns on first start; the README says how to proceed.
 - Windows always draws its own window frame: the title bar setting "Automatic" shows no restgeld
-  bar there.
+  bar there. "Show" adds restgeld's bar below Windows' own; the owner keeps the setting as it is,
+  since Automatic is the default and works.
 
 ## Risks / Trade-offs
 
