@@ -12,4 +12,10 @@ target/
 /.claude/
 /.agents/
 /.idea/
+
+# Release files, built or downloaded
 *.AppImage
+*.zip
+*.exe
+# Bank exports as ZIP fixtures stay tracked (AGENTS.md: Bank formats).
+!crates/restgeld-camt/tests/fixtures/**/*.zip

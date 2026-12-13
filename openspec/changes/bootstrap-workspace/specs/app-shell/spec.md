@@ -198,6 +198,13 @@ When a database operation fails, a notice above every screen SHALL say "That did
 - **WHEN** the database cannot be written while the user saves a new planned entry
 - **THEN** the panel stays open with the typed values, and a notice above the screen starts with "That did not work:" until the user clicks "Got it"
 
+### Requirement: Window cannot open
+When the window cannot be opened at start, for example because no usable graphics driver is found, the app SHALL print the reason and exit with an error code instead of running on without a window.
+
+#### Scenario: No graphics driver
+- **WHEN** restgeld starts on a system whose Vulkan driver cannot be loaded
+- **THEN** it prints "cannot open the window" with the reason and exits with a non-zero code
+
 ### Requirement: Text input
 Text fields SHALL behave as usual. A click SHALL put the cursor where it lands; dragging SHALL select, also past the field's edge; a double click SHALL select a word and dragging on SHALL extend by words; a triple click or Ctrl+A SHALL select everything; Shift with a click or a cursor key SHALL extend the selection; Ctrl with Left, Right or Backspace SHALL act on words. A long text SHALL scroll sideways to keep the cursor in view.
 

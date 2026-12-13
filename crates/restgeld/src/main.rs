@@ -2,7 +2,7 @@
 // No console window next to the app on Windows; debug builds keep it for the log (design D13).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use anyhow::{Context as _, bail};
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
@@ -103,6 +103,9 @@ fn main() -> anyhow::Result<()> {
         .with_context(|| format!("cannot open the database in {}", data_dir.display()))?;
     env.settings_set_aside = loaded.set_aside;
     let reduce_motion = desktop_prefers_reduced_motion();
+    // Set when the window cannot open (app-shell: Window cannot open); main then fails with it.
+    let window_error: Rc<RefCell<Option<anyhow::Error>>> = Rc::default();
+    let window_error_in_app = window_error.clone();
 
     application().with_assets(assets::Assets).run(move |cx: &mut App| {
         if let Err(e) =
@@ -122,7 +125,7 @@ fn main() -> anyhow::Result<()> {
 
         let decorations = requested_decorations(env.settings.decorations);
         let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
-        cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 // Tiling desktops give windows a third or half of the screen; layouts adapt.
@@ -138,8 +141,14 @@ fn main() -> anyhow::Result<()> {
                 window.focus(&focus, cx);
                 view
             },
-        )
-        .detach_and_log_err(cx);
+        );
+        cx.spawn(async move |cx| {
+            if let Err(e) = opening.await {
+                window_error_in_app.replace(Some(e));
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -148,7 +157,10 @@ fn main() -> anyhow::Result<()> {
         .detach();
         cx.activate(true);
     });
-    Ok(())
+    match window_error.take() {
+        Some(e) => Err(e.context("cannot open the window")),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

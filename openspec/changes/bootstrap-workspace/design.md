@@ -123,9 +123,12 @@ are enabled for amounts. Fallback: system sans-serif.
   xkbcommon).
 - Package: crane `buildPackage`, wrapped with the same runtime library path.
 - AppImage: built in GitHub Actions on ubuntu-22.04 (older glibc for wide compatibility) with plain
-  cargo, then `linuxdeploy` bundles the non-system libraries (xkbcommon, wayland-client); the Vulkan
-  loader and GPU driver are deliberately taken from the host. Not built with Nix because Nix-built
-  binaries reference /nix/store paths.
+  cargo, then `linuxdeploy` bundles the non-system libraries (xkbcommon); the Vulkan loader, the
+  GPU driver and libwayland-client are deliberately taken from the host. The driver links the
+  host's libwayland-client and may need newer symbols than Ubuntu 22.04's (Mesa 26 needs
+  `wl_fixes_interface` from 1.24), so a bundled copy breaks Vulkan under Wayland; the build script
+  fails if one gets bundled. Not built with Nix because Nix-built binaries reference /nix/store
+  paths.
 
 ### D11 CI
 `.github/workflows/ci.yml`: jobs `fmt`, `clippy` (`-D warnings`), `test` (ubuntu-latest, with the

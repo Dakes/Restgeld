@@ -23,8 +23,9 @@ curl -fsSL -o "$work/linuxdeploy" \
   https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
 chmod +x "$work/linuxdeploy"
 
-# GPUI loads xkbcommon and wayland-client with dlopen, so ldd-based bundling misses them.
-# The Vulkan loader and GPU driver deliberately come from the host.
+# The Vulkan loader, the GPU driver and libwayland-client come from the host (design D10): the
+# driver needs the host's libwayland-client, and an older bundled one hides it (Mesa 26 then fails
+# with "undefined symbol: wl_fixes_interface"). GPUI opens libwayland-client with dlopen.
 lib() { find /usr/lib /lib -name "$1" -print -quit; }
 export APPIMAGE_EXTRACT_AND_RUN=1
 export OUTPUT="$root/restgeld-${version}-x86_64.AppImage"
@@ -34,8 +35,11 @@ export OUTPUT="$root/restgeld-${version}-x86_64.AppImage"
   --icon-file packaging/restgeld.svg \
   --library "$(lib libxkbcommon.so.0)" \
   --library "$(lib libxkbcommon-x11.so.0)" \
-  --library "$(lib libwayland-client.so.0)" \
-  --library "$(lib libwayland-cursor.so.0)" \
   --output appimage
 
+bundled_wayland=$(find "$appdir" -name 'libwayland-*.so*')
+if [[ -n $bundled_wayland ]]; then
+  echo "build-appimage: libwayland must come from the host, but was bundled: $bundled_wayland" >&2
+  exit 1
+fi
 echo "built $OUTPUT"

@@ -39,6 +39,10 @@ Pushing a plain version tag `x.y.z` (no `v`) SHALL build an x86_64 AppImage and 
 - **WHEN** the maintainer pushes tag 0.1.0 and `Cargo.toml` has version 0.1.0
 - **THEN** a GitHub release 0.1.0 exists with a file named restgeld-0.1.0-x86_64.AppImage
 
+#### Scenario: Current Mesa under Wayland
+- **WHEN** a user starts the AppImage in a Wayland session on Ubuntu 26.04 with Mesa's Vulkan driver
+- **THEN** the window opens and draws
+
 #### Scenario: Tag without version bump
 - **WHEN** the maintainer pushes tag 0.2.0 while `Cargo.toml` still has 0.1.0
 - **THEN** the release build fails, saying the tag is 0.2.0 but `Cargo.toml` has 0.1.0, and no release is created
