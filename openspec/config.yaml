@@ -6,7 +6,8 @@ context: |
   getting tight". Write all OpenSpec artifacts, code, identifiers and commits in English.
   The GUI ships German and English; German is the reference text, the initial language
   follows the system locale (German for de*, English otherwise).
-  Linux first (Wayland, niri, KDE, GNOME); nothing may block a later Windows build.
+  Linux first (Wayland, niri, KDE, GNOME); Windows 10/11 gets a zip with restgeld.exe from the
+  release workflow, so nothing may break the Windows build.
   Money is always integer cents (i64), never floating point.
   Released schema migrations are frozen: a schema change is a new migration appended in
   crates/restgeld-store/src/db.rs, never an edit of an existing one; existing user data must

@@ -141,9 +141,9 @@ UI-Framework hinter dem Editor Zed. Keine Browser-Engine, keine Web-Ansicht.
 ## Deine Daten bleiben auf deinem Rechner
 
 restgeld hat keinen Server und kein Benutzerkonto. Deine Bankdaten liegen in einer einzigen
-SQLite-Datei (unter Linux in `~/.local/share/restgeld/`). Beim ersten Start entscheidest du:
-**mit Passwort verschlüsseln** (empfohlen; SQLCipher, AES-256) oder unverschlüsselt speichern.
-Unter Einstellungen → Sicherheit lässt sich das später ändern.
+SQLite-Datei (unter Linux in `~/.local/share/restgeld/`, unter Windows in `%APPDATA%\restgeld\`).
+Beim ersten Start entscheidest du: **mit Passwort verschlüsseln** (empfohlen; SQLCipher, AES-256)
+oder unverschlüsselt speichern. Unter Einstellungen → Sicherheit lässt sich das später ändern.
 
 Ein vergessenes Passwort lässt sich nicht wiederherstellen. Der Entsperr-Bildschirm bietet dann
 an, alles zu löschen und neu anzufangen; danach importierst du deine Kontoauszüge erneut.
@@ -159,6 +159,14 @@ Lade `restgeld-<version>-x86_64.AppImage` aus dem [neuesten Release](../../relea
 herunter, mach die Datei ausführbar und starte sie. Sie braucht einen Vulkan-Treiber; den bringt
 jede gängige Distribution mit Mesa mit. Auf einem System ohne FUSE (manche Container) startest du
 sie mit `--appimage-extract-and-run`.
+
+### Windows 10 und 11
+
+Lade `restgeld-<version>-x86_64-windows.zip` aus dem [neuesten Release](../../releases/latest)
+herunter, entpacke sie und starte `restgeld.exe`; installieren musst du nichts. Die Datei ist nicht
+signiert, deshalb meldet Windows beim ersten Start „Der Computer wurde durch Windows geschützt“:
+klick auf „Weitere Informationen“ und dann auf „Trotzdem ausführen“. Die Windows-Version ist neu
+und weniger erprobt als die für Linux.
 
 ### Nix / NixOS
 
@@ -230,6 +238,10 @@ sudo apt-get install build-essential pkg-config cmake clang \
   libxi-dev libxrandr-dev libssl-dev libzstd-dev libasound2-dev perl
 cargo run --release -p restgeld
 ```
+
+Unter Windows brauchst du rustup, die Visual Studio Build Tools („Desktopentwicklung mit C++“) und
+[Strawberry Perl](https://strawberryperl.com) für das mitgelieferte OpenSSL (das Perl von Git
+funktioniert nicht); dann in der PowerShell `cargo run --release -p restgeld`.
 
 Aufbau: `crates/restgeld-core` (Fachlogik, kein IO), `crates/restgeld-camt` (Kontoauszugsdateien),
 `crates/restgeld-store` (SQLite), `crates/restgeld` (die App). Geplant wird mit

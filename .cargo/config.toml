@@ -1,0 +1,4 @@
+# restgeld.exe carries the C runtime itself, so Windows needs no Visual C++ redistributable
+# (design D13). The vendored OpenSSL builds runtime-neutral static libraries (/MT /Zl).
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

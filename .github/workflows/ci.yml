@@ -36,7 +36,7 @@ jobs:
       - run: cargo test --workspace
 
   windows-check:
-    # Nothing may block a later Windows build (app-shell / build-and-release).
+    # Catches Windows breakage on every push; release.yml builds restgeld.exe (design D13).
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

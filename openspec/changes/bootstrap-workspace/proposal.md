@@ -20,7 +20,7 @@ project is built around.
   English UI, window decorations that follow the desktop with a manual override.
 - Local data folder with a first-run notice that data is stored unencrypted, and a settings file.
 - Nix flake (dev shell, package, app), GitHub Actions CI (fmt, clippy, tests, Windows build check)
-  and a tagged release that publishes an x86_64 AppImage.
+  and a tagged release that publishes an x86_64 AppImage and a Windows zip with `restgeld.exe`.
 - GPL-3.0-or-later license, third-party notices (Catppuccin palettes MIT, bundled font OFL).
 
 ## Capabilities

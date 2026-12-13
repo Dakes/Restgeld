@@ -132,9 +132,9 @@ framework behind the Zed editor. No browser engine, no web view.
 ## Your data stays on your computer
 
 restgeld has no server and no account. Your bank data lives in a single SQLite file
-(`~/.local/share/restgeld/` on Linux). On first start you choose: **encrypt it with a password**
-(recommended; SQLCipher, AES-256) or keep it unencrypted. You can change this later under
-Settings → Security.
+(`~/.local/share/restgeld/` on Linux, `%APPDATA%\restgeld\` on Windows). On first start you
+choose: **encrypt it with a password** (recommended; SQLCipher, AES-256) or keep it unencrypted.
+You can change this later under Settings → Security.
 
 A forgotten password cannot be recovered. The unlock screen then offers to delete everything and
 start over; you import your bank exports again.
@@ -150,6 +150,13 @@ Download `restgeld-<version>-x86_64.AppImage` from the [latest release](../../re
 make it executable and run it. It needs a Vulkan driver, which every mainstream distribution
 ships with Mesa. On a system without FUSE (some containers), start it with
 `--appimage-extract-and-run`.
+
+### Windows 10 and 11
+
+Download `restgeld-<version>-x86_64-windows.zip` from the [latest release](../../releases/latest),
+unpack it and start `restgeld.exe`; nothing needs installing. The file is not signed, so on first
+start Windows says "Windows protected your PC": click "More info", then "Run anyway". The Windows
+version is new and less tested than the one for Linux.
 
 ### Nix / NixOS
 
@@ -217,6 +224,10 @@ sudo apt-get install build-essential pkg-config cmake clang \
   libxi-dev libxrandr-dev libssl-dev libzstd-dev libasound2-dev perl
 cargo run --release -p restgeld
 ```
+
+On Windows you need rustup, the Visual Studio Build Tools ("Desktop development with C++") and
+[Strawberry Perl](https://strawberryperl.com) for the bundled OpenSSL (the Perl that comes with
+Git does not work); then `cargo run --release -p restgeld` in PowerShell.
 
 The workspace: `crates/restgeld-core` (domain logic, no IO), `crates/restgeld-camt` (statement
 files), `crates/restgeld-store` (SQLite), `crates/restgeld` (the app). Planning happens with

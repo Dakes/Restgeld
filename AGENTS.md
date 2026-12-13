@@ -111,7 +111,10 @@ Tags are plain `x.y.z` (`0.1.0`, no `v`) and equal the workspace version in `Car
 release workflow fails otherwise. The maintainer releases with `packaging/release.sh
 <patch|minor|major|x.y.z>`, which sets the version, dates the `CHANGELOG.md` section, commits, tags
 and pushes. Keep new changes under `## [Unreleased]` at the top of the CHANGELOG. Agents never
-push tags or create releases.
+push tags or create releases. Started by hand (Actions → Release → Run workflow), the release
+workflow builds the AppImage and the Windows zip for download and publishes nothing: the way to
+try a build, above all the Windows one, before tagging. Windows builds only on Windows (GPUI
+compiles its shaders with `fxc.exe`).
 
 ## Git
 

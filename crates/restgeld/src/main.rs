@@ -1,4 +1,6 @@
 //! restgeld desktop application: argument parsing and startup.
+// No console window next to the app on Windows; debug builds keep it for the log (design D13).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
 

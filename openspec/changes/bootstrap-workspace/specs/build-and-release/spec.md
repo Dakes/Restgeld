@@ -3,7 +3,7 @@
 ## Purpose
 
 How restgeld is built, checked and shipped, so that contributors on NixOS and other Linux
-systems get the same build and users get a ready-to-run AppImage.
+systems get the same build and users get a ready-to-run AppImage or Windows zip.
 
 ## ADDED Requirements
 
@@ -43,6 +43,24 @@ Pushing a plain version tag `x.y.z` (no `v`) SHALL build an x86_64 AppImage and 
 - **WHEN** the maintainer pushes tag 0.2.0 while `Cargo.toml` still has 0.1.0
 - **THEN** the release build fails, saying the tag is 0.2.0 but `Cargo.toml` has 0.1.0, and no release is created
 
+### Requirement: Windows release
+The same tag SHALL build `restgeld.exe` for x86_64 Windows 10 and 11 and attach it, with the license and notices files, as `restgeld-x.y.z-x86_64-windows.zip` to the same release. The release SHALL be created only after the AppImage and the Windows build both succeeded. The exe SHALL open no console window, SHALL show the restgeld icon and SHALL need nothing installed besides Windows.
+
+#### Scenario: Both files in the release
+- **WHEN** the maintainer pushes tag 0.1.0 and `Cargo.toml` has version 0.1.0
+- **THEN** release 0.1.0 has restgeld-0.1.0-x86_64.AppImage and restgeld-0.1.0-x86_64-windows.zip
+
+#### Scenario: Windows build fails
+- **WHEN** the Windows build of a tagged version fails
+- **THEN** no release is created, also not one with the AppImage alone
+
+### Requirement: Test build
+Starting the release workflow by hand SHALL build the AppImage and the Windows zip as files that can be downloaded from that run, without a tag and without publishing anything, so both can be tried before a release.
+
+#### Scenario: Try before tagging
+- **WHEN** the maintainer starts the release workflow by hand on main with version 0.1.0 in `Cargo.toml`
+- **THEN** the run offers restgeld-0.1.0-x86_64.AppImage and restgeld-0.1.0-x86_64-windows.zip for download and no release or tag exists afterwards
+
 ### Requirement: Release script
 `packaging/release.sh` SHALL make a release in one step: from `patch`, `minor` or `major` (bumping the latest `x.y.z` tag) or an explicit `x.y.z` it SHALL set the workspace version in `Cargo.toml` and `Cargo.lock`, date the top CHANGELOG section, commit "Release x.y.z", tag `x.y.z` and push main and the tag together after a short countdown. It SHALL refuse a dirty tree, another branch, an outdated main, an existing or older version and an empty CHANGELOG section.
 
@@ -58,5 +76,5 @@ Pushing a plain version tag `x.y.z` (no `v`) SHALL build an x86_64 AppImage and 
 The project SHALL be licensed GPL-3.0-or-later, stated in a LICENSE file and in every crate manifest. Third-party material that is bundled or derived, such as the Catppuccin palettes (MIT) and bundled fonts (OFL), SHALL be credited with its license text in a notices file that ships with the app.
 
 #### Scenario: Notices shipped
-- **WHEN** a user opens the AppImage contents
+- **WHEN** a user opens the AppImage contents or unpacks the Windows zip
 - **THEN** the notices file with the Catppuccin MIT license text is present

@@ -67,6 +67,8 @@
   - Includes installing on NixOS (flake input, Home Manager, `nix profile`). The apt list and `cargo build --release -p restgeld` were run as written in an ubuntu:22.04 container; `nix run github:Dakes/Restgeld` can only run after the first push.
 - [x] 8.4 Add `packaging/release.sh` (added at the owner's request: plain `x.y.z` tags that also set the Rust version) and the tag/version check in `release.yml`; verify in a scratch clone with a local origin: refusals (no tag yet for `patch`, `v0.1.0`, dirty tree, empty CHANGELOG section, existing or older version), `release.sh 0.1.0` and then `patch` give the right `Cargo.toml`, `Cargo.lock`, CHANGELOG, commit, tag and push; the check passes 0.1.1 against 0.1.1 and fails 0.2.0
 
+- [ ] 8.5 Add the Windows build (added at the owner's request, design D13): icon resource and 8 MiB main stack in `crates/restgeld/build.rs`, no console window in release builds, static C runtime in `.cargo/config.toml`, a `windows` job and a publish job that needs both builds in `release.yml`, and the manual test run; verify the Linux checks and the flake source still pass, then a manual run on GitHub offers both files and a tester starts the zip on Windows (window, icon, no console, demo data, import, encryption)
+
 ## Workflow follow-up
 
 - Archive the change after the user has reviewed the shell on their machine.

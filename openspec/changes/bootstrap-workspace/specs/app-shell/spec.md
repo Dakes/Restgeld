@@ -96,7 +96,7 @@ The setting "Title bar" SHALL offer Automatic, Show and Hide, default Automatic.
 - **THEN** no title bar is drawn whatever the compositor reports
 
 ### Requirement: Data location
-The app SHALL keep its database in the platform data directory (on Linux `$XDG_DATA_HOME/restgeld`, default `~/.local/share/restgeld`) and its settings in the platform config directory. The command-line option `--data-dir <path>` and the variable `RESTGELD_DATA_DIR` SHALL override the data directory, the option taking precedence.
+The app SHALL keep its database in the platform data directory (on Linux `$XDG_DATA_HOME/restgeld`, default `~/.local/share/restgeld`; on Windows `%APPDATA%\restgeld\data`) and its settings in the platform config directory. The command-line option `--data-dir <path>` and the variable `RESTGELD_DATA_DIR` SHALL override the data directory, the option taking precedence.
 
 #### Scenario: Default location on Linux
 - **WHEN** the app starts without override and XDG_DATA_HOME is unset

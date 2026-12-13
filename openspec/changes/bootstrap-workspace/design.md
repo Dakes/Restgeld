@@ -18,7 +18,8 @@ testable headless, and GUI behaviour as far as possible with GPUI's test context
 
 **Non-Goals:**
 - Any banking feature (import, detection, forecast): later changes.
-- macOS or Windows packages. Windows must compile, nothing more.
+- macOS packages. Windows gets a plain zip with `restgeld.exe` (D13; added 13 Dec 2026 at the
+  owner's request), no installer and no code signing.
 - Encryption of stored data (user accepted plain SQLite plus a first-run notice).
 
 ## Decisions
@@ -130,8 +131,10 @@ are enabled for amounts. Fallback: system sans-serif.
 `.github/workflows/ci.yml`: jobs `fmt`, `clippy` (`-D warnings`), `test` (ubuntu-latest, with the
 system libs GPUI needs), `windows-check` (`cargo check --workspace` on windows-latest).
 `.github/workflows/release.yml`: on a plain version tag (`0.1.0`; the owner's convention has no
-`v`), check that it equals the workspace version, build the AppImage and create the release with
-`gh release create`. Actions are pinned to commit SHAs. The tag is made locally by
+`v`), check that it equals the workspace version, build the AppImage and the Windows zip in
+parallel jobs, and only when both succeeded create the release from their artifacts. Started by
+hand (`workflow_dispatch`), it stops after the builds, so both files can be downloaded from the
+run and tried before tagging. Actions are pinned to commit SHAs. The tag is made locally by
 `packaging/release.sh`, which also writes the version into `Cargo.toml` and `Cargo.lock` and dates
 the CHANGELOG, so tag, binary (`--version`) and changelog always agree; CI never commits.
 
@@ -158,6 +161,26 @@ the same for Nix, the AppImage and Windows; the vendored OpenSSL needs `perl` at
   full text input for later screens is a separate widget.
 - The first-run flag in `meta` is no longer needed: "database exists" is the flag.
 
+### D13 Windows build (added 13 Dec 2026 at the owner's request)
+- Built natively with MSVC on `windows-latest`: GPUI renders with DirectX 11 and compiles its
+  shaders for release builds with `fxc.exe` from the Windows SDK, which only runs on Windows, so
+  cross-compiling from Linux is not an option. The runner brings MSVC, the SDK and Strawberry Perl
+  (for the vendored OpenSSL).
+- `crates/restgeld/build.rs` embeds `windows/restgeld.ico` (made from `packaging/restgeld.svg`)
+  as icon resource 1, where GPUI loads the window and taskbar icon from; GPUI itself already links
+  its manifest (DPI awareness), so restgeld adds no manifest. The build script also gives the main
+  thread 8 MiB of stack as on Linux (Windows: 1 MiB).
+- Release builds use `windows_subsystem = "windows"` (no console window; `--help` then prints
+  nothing), debug builds keep the console for logs.
+- `.cargo/config.toml` links the C runtime statically (`+crt-static`), so no Visual C++
+  redistributable is needed; the vendored OpenSSL builds its static libraries runtime-neutral
+  (`/MT /Zl`).
+- Shipped as `restgeld-x.y.z-x86_64-windows.zip`: `restgeld.exe`, `LICENSE`, `NOTICES.md`,
+  `OFL-InstrumentSans.txt`. Data and settings go to `%APPDATA%\restgeld\data` and `\config`
+  (`directories`). Unsigned, so SmartScreen warns on first start; the README says how to proceed.
+- Windows always draws its own window frame: the title bar setting "Automatic" shows no restgeld
+  bar there.
+
 ## Risks / Trade-offs
 
 - [GPUI API churn between pins] → pin revisions, bump deliberately, keep GPUI code in the app crate
@@ -166,7 +189,8 @@ the same for Nix, the AppImage and Windows; the vendored OpenSSL needs `perl` at
 - [Own widget layer costs time] → only the widget kinds the mockup needs; GPUI's input example as the base for text input.
 - [AppImage needs a host Vulkan driver] → documented in README; GPUI has no software fallback on
   Linux, and every mainstream distro ships Mesa Vulkan drivers.
-- [Windows check only compiles] → accepted; the goal is "nothing blocks Windows", not support.
+- [CI only compiles for Windows and never starts the exe] → the manual release run builds the zip
+  for a test on a real Windows machine before a tag; the Windows build is marked less tested.
 - [No reduced-motion signal on many Linux desktops] → animations are short anyway (D8).
 
 ## Migration Plan

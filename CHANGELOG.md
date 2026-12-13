@@ -31,4 +31,5 @@ The first release.
   by a space, and "." and "," both mark decimals when typing, so a typed amount means the same in
   every language and currency.
 - `restgeld --demo` with an invented household; `--data-dir`, `--version`.
-- AppImage and Nix flake packaging.
+- AppImage and Nix flake packaging, and a zip with `restgeld.exe` for Windows 10 and 11 (new and
+  less tested than Linux).

@@ -36,6 +36,8 @@ rust-i18n = "3"
 log = "0.4"
 env_logger = "0.11"
 tempfile = "3"
+# Embeds the icon into restgeld.exe (design D13); already in the lock through GPUI's own manifest.
+embed-resource = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
