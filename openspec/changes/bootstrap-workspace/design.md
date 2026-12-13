@@ -129,8 +129,11 @@ are enabled for amounts. Fallback: system sans-serif.
 ### D11 CI
 `.github/workflows/ci.yml`: jobs `fmt`, `clippy` (`-D warnings`), `test` (ubuntu-latest, with the
 system libs GPUI needs), `windows-check` (`cargo check --workspace` on windows-latest).
-`.github/workflows/release.yml`: on tag `v*`, build the AppImage and create the release with
-`gh release create`. Actions are pinned to commit SHAs.
+`.github/workflows/release.yml`: on a plain version tag (`0.1.0`; the owner's convention has no
+`v`), check that it equals the workspace version, build the AppImage and create the release with
+`gh release create`. Actions are pinned to commit SHAs. The tag is made locally by
+`packaging/release.sh`, which also writes the version into `Cargo.toml` and `Cargo.lock` and dates
+the CHANGELOG, so tag, binary (`--version`) and changelog always agree; CI never commits.
 
 ### D12 Database encryption (added 10 Dec 2026 at the user's request)
 SQLCipher through rusqlite's `bundled-sqlcipher-vendored-openssl` feature: whole-file AES-256,

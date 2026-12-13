@@ -107,12 +107,17 @@ for a scratch database); don't build an AppImage for that.
 
 ## Releases
 
-Tags are `v<version>` (`v0.1.0`) and equal the workspace version in `Cargo.toml`; every release
-has a `CHANGELOG.md` entry. Agents never push tags or create releases.
+Tags are plain `x.y.z` (`0.1.0`, no `v`) and equal the workspace version in `Cargo.toml`; the
+release workflow fails otherwise. The maintainer releases with `packaging/release.sh
+<patch|minor|major|x.y.z>`, which sets the version, dates the `CHANGELOG.md` section, commits, tags
+and pushes. Keep new changes under `## [Unreleased]` at the top of the CHANGELOG. Agents never
+push tags or create releases.
 
 ## Git
 
-- Commit to the checked-out branch; never create a branch unless asked.
+- Agents do not commit: they change files, run the checks and propose a commit message; the
+  maintainer commits.
+- Never create a branch unless asked.
 - Never amend, reset or rewrite a pushed commit; add a new one on top.
 - Pushing is the maintainer's call.
 

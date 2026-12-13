@@ -33,11 +33,26 @@ Every push and pull request SHALL run on GitHub Actions: a format check, clippy 
 - **THEN** the Windows compile check fails
 
 ### Requirement: AppImage release
-Pushing a tag matching `v*` SHALL build an x86_64 AppImage and attach it to a GitHub release for that tag. The AppImage SHALL start on a current mainstream Linux desktop that has a Vulkan driver, without installing anything else.
+Pushing a plain version tag `x.y.z` (no `v`) SHALL build an x86_64 AppImage and attach it to a GitHub release for that tag; other tags SHALL build nothing. A tag that differs from the workspace version in `Cargo.toml` SHALL fail the build with a message naming both. The AppImage SHALL start on a current mainstream Linux desktop that has a Vulkan driver, without installing anything else.
 
 #### Scenario: Tag a release
-- **WHEN** the maintainer pushes tag v0.1.0
-- **THEN** a GitHub release v0.1.0 exists with a file named restgeld-0.1.0-x86_64.AppImage
+- **WHEN** the maintainer pushes tag 0.1.0 and `Cargo.toml` has version 0.1.0
+- **THEN** a GitHub release 0.1.0 exists with a file named restgeld-0.1.0-x86_64.AppImage
+
+#### Scenario: Tag without version bump
+- **WHEN** the maintainer pushes tag 0.2.0 while `Cargo.toml` still has 0.1.0
+- **THEN** the release build fails, saying the tag is 0.2.0 but `Cargo.toml` has 0.1.0, and no release is created
+
+### Requirement: Release script
+`packaging/release.sh` SHALL make a release in one step: from `patch`, `minor` or `major` (bumping the latest `x.y.z` tag) or an explicit `x.y.z` it SHALL set the workspace version in `Cargo.toml` and `Cargo.lock`, date the top CHANGELOG section, commit "Release x.y.z", tag `x.y.z` and push main and the tag together after a short countdown. It SHALL refuse a dirty tree, another branch, an outdated main, an existing or older version and an empty CHANGELOG section.
+
+#### Scenario: Patch release
+- **WHEN** the latest tag is 0.1.0, the CHANGELOG starts with a filled "## [Unreleased]" and the maintainer runs `packaging/release.sh patch`
+- **THEN** `Cargo.toml` and `Cargo.lock` say 0.1.1, the CHANGELOG has "## [0.1.1] - <today>" under a new empty "## [Unreleased]", and commit "Release 0.1.1" and tag 0.1.1 are pushed
+
+#### Scenario: First release
+- **WHEN** no tag exists yet and the maintainer runs `packaging/release.sh patch`
+- **THEN** nothing changes and the script asks for the version, e.g. `packaging/release.sh 0.1.0`
 
 ### Requirement: License and notices
 The project SHALL be licensed GPL-3.0-or-later, stated in a LICENSE file and in every crate manifest. Third-party material that is bundled or derived, such as the Catppuccin palettes (MIT) and bundled fonts (OFL), SHALL be credited with its license text in a notices file that ships with the app.

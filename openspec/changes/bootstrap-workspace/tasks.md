@@ -61,10 +61,11 @@
 ## 8. CI and release
 
 - [ ] 8.1 Add `ci.yml` (fmt, clippy, test on Linux with GPUI system libs, Windows `cargo check`) with SHA-pinned actions; verify a pushed branch runs green
-- [ ] 8.2 Add `release.yml` that builds the AppImage on ubuntu-22.04 with linuxdeploy and publishes it on tag `v*`; verify with a test tag (e.g. `v0.0.1-test`) that the release carries `restgeld-0.0.1-test-x86_64.AppImage` and it starts on the user's machine
+- [ ] 8.2 Add `release.yml` that builds the AppImage on ubuntu-22.04 with linuxdeploy and publishes it on a plain version tag `x.y.z` (no `v`) that equals the version in `Cargo.toml`; verify with the first release (`packaging/release.sh 0.1.0`) that the release carries `restgeld-0.1.0-x86_64.AppImage` and it starts on the user's machine
   - Checked before the first push (2026-12-13): the workflow's steps in an ubuntu:22.04 container built `restgeld-0.0.1-test-x86_64.AppImage` (16.8 MB, release build 3.5 min on 32 cores), which starts on Debian 13 with Mesa's Vulkan; it needs `fusermount`, not `libfuse2`. Still to do: the test tag on GitHub and a start on the owner's machine.
 - [x] 8.3 Write README (what restgeld is, build with Nix, AppImage needs Vulkan, where the data is stored and that it can be encrypted, license); verify the documented commands run as written
   - Includes installing on NixOS (flake input, Home Manager, `nix profile`). The apt list and `cargo build --release -p restgeld` were run as written in an ubuntu:22.04 container; `nix run github:Dakes/Restgeld` can only run after the first push.
+- [x] 8.4 Add `packaging/release.sh` (added at the owner's request: plain `x.y.z` tags that also set the Rust version) and the tag/version check in `release.yml`; verify in a scratch clone with a local origin: refusals (no tag yet for `patch`, `v0.1.0`, dirty tree, empty CHANGELOG section, existing or older version), `release.sh 0.1.0` and then `patch` give the right `Cargo.toml`, `Cargo.lock`, CHANGELOG, commit, tag and push; the check passes 0.1.1 against 0.1.1 and fails 0.2.0
 
 ## Workflow follow-up
 

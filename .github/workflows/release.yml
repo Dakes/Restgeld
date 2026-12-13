@@ -2,7 +2,8 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    # Plain version tags (0.1.0), made by packaging/release.sh.
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
 
 permissions:
   contents: write
@@ -13,6 +14,13 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag matches the version in Cargo.toml
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME, but Cargo.toml has version $version. Release with packaging/release.sh."
+            exit 1
+          fi
       - name: Build dependencies
         run: |
           sudo apt-get update
@@ -23,9 +31,8 @@ jobs:
             file desktop-file-utils perl
       - run: rustup show active-toolchain || rustup toolchain install
       - name: Build AppImage
-        run: bash packaging/build-appimage.sh "${GITHUB_REF_NAME#v}"
+        run: bash packaging/build-appimage.sh "$GITHUB_REF_NAME"
       - name: Publish release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: restgeld-*-x86_64.AppImage
-          prerelease: ${{ contains(github.ref_name, '-') }}
