@@ -1,6 +1,9 @@
 # test data
 /testdata/private/
 
+# Local material that must stay out of the repo (FinTS registration, bank list)
+/data/
+
 # Build outputs
 target/
 /result
