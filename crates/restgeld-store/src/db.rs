@@ -24,6 +24,16 @@ pub enum StoreError {
     NotEncrypted,
     #[error("the database is already encrypted")]
     AlreadyEncrypted,
+    #[error("this bank access is already connected")]
+    AlreadyConnected,
+    #[error("a PIN can only be remembered in an encrypted database")]
+    PinNeedsEncryption,
+    #[error("the account is fetched in another format")]
+    FormatFixed,
+    #[error("the account is filled from the bank as MT940 and cannot take export files")]
+    FilledFromBank,
+    #[error("the account holds bookings from export files and cannot be fetched as MT940")]
+    HasFileBookings,
     #[error("file error: {0}")]
     Io(#[from] std::io::Error),
     #[error("database error: {0}")]
@@ -74,7 +84,10 @@ pub enum DbState {
 /// number of migrations applied. A released migration is never edited, since databases out there
 /// already ran it: every schema change is a new file appended here (the test
 /// `released_migrations_are_unchanged` pins the released ones).
-const MIGRATIONS: &[(&str, &str)] = &[("001_schema.sql", include_str!("migrations/001_schema.sql"))];
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("001_schema.sql", include_str!("migrations/001_schema.sql")),
+    ("002_bank_connections.sql", include_str!("migrations/002_bank_connections.sql")),
+];
 
 fn migrations() -> Migrations<'static> {
     Migrations::new(MIGRATIONS.iter().map(|(_, sql)| M::up(sql)).collect())
@@ -121,6 +134,12 @@ fn sql_quote(s: &str) -> String {
 thread_local! {
     /// Makes the file swap of `export_to` fail, to test the recovery.
     static FAIL_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes the next file swap on this thread fail, or not, for tests in other modules.
+#[cfg(test)]
+pub(crate) fn fail_next_swap(fail: bool) {
+    FAIL_SWAP.with(|flag| flag.set(fail));
 }
 
 fn remove_if_exists(p: &Path) -> std::io::Result<()> {
@@ -268,9 +287,13 @@ impl Store {
         let version: i64 = self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         let target_key = key.as_ref().map_or("", Passphrase::as_str);
+        // A plain database never holds a remembered bank PIN (bank-connection: Encryption
+        // turned off). Cleared in the copy, so a failed swap leaves the PINs where they were.
+        let forget_pins = if key.is_none() { "UPDATE export.bank_connections SET pin = NULL;" } else { "" };
         let exported = self.conn.execute_batch(&format!(
             "ATTACH DATABASE {} AS export KEY {};
              SELECT sqlcipher_export('export');
+             {forget_pins}
              PRAGMA export.user_version = {version};
              DETACH DATABASE export;",
             sql_quote(&tmp.to_string_lossy()),
@@ -364,6 +387,33 @@ mod tests {
             });
             assert_eq!(&now, hash, "{name} was released and must not change: add a new migration instead");
         }
+    }
+
+    /// A database of release 0.1.0 keeps its rows and gains the bank connection tables.
+    #[test]
+    fn migrates_0_1_0_database() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrations().to_version(&mut conn, 1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, identifier, name, kind, currency) VALUES (1, 'DE01', 'Giro', 'checking', 'EUR');
+             INSERT INTO transactions (id, account_id, booking_date, amount_cents, currency, fingerprint, ordinal)
+             VALUES (1, 1, '2026-12-01', -500, 'EUR', 'f1', 0);
+             INSERT INTO meta (key, value) VALUES ('k', 'v');",
+        )
+        .unwrap();
+        migrations().to_latest(&mut conn).unwrap();
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((count("accounts"), count("transactions"), count("meta")), (1, 1, 1));
+        assert_eq!((count("bank_connections"), count("bank_connection_accounts")), (0, 0));
+        let fetched_as: Option<String> =
+            conn.query_row("SELECT fetched_as FROM accounts WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(fetched_as, None);
+        // Only the two formats are storable.
+        assert!(conn.execute("UPDATE accounts SET fetched_as = 'csv' WHERE id = 1", []).is_err());
+        conn.execute("UPDATE accounts SET fetched_as = 'mt940' WHERE id = 1", []).unwrap();
     }
 
     /// A database of every released schema version upgrades to the current one.

@@ -1,0 +1,39 @@
+[package]
+name = "restgeld-fints"
+description = "Fetches bank statements over FinTS for restgeld"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+restgeld-core.workspace = true
+chrono.workspace = true
+# The FinTS protocol: dialogs, approval methods, MT940. Pinned exactly; AGENTS.md says what a
+# bump needs. Without default features it brings no HTTP client and no async runtime.
+fints-client = { version = "=0.3.0", default-features = false }
+# The only HTTPS client: blocking, so no async runtime. TLS through rustls with ring (no NASM
+# or cmake on the Windows runner) and Mozilla's root CAs compiled in.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# FinTS messages travel as base64.
+base64 = "0.22"
+thiserror.workspace = true
+
+[dev-dependencies]
+# For examples/check_bank.rs: counts as restgeld's own parser reads them, and a PIN prompt
+# that does not echo.
+restgeld-camt.workspace = true
+rpassword = "7"
+serde_json.workspace = true
+log.workspace = true
+# In the app, GPUI's dependencies switch on tracing's bridge to `log`. The log test needs the
+# same, to see what the FinTS library would write into the app's log.
+tracing = { version = "0.1", features = ["log"] }
+# A certificate for the local HTTPS server of the transport tests.
+rcgen = "0.14"
+
+[lints]
+workspace = true

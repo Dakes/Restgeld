@@ -8,6 +8,7 @@ pub mod errors;
 pub mod format;
 pub mod i18n;
 pub mod import;
+pub mod logging;
 pub mod motion;
 pub mod screens;
 pub mod scrollbar;

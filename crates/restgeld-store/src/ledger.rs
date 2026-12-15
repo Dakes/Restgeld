@@ -37,6 +37,41 @@ pub struct ImportBatch<'a> {
     pub pending_skipped: usize,
 }
 
+/// The format an account is fetched in from the bank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FetchFormat {
+    Camt,
+    Mt940,
+}
+
+impl FetchFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Camt => "camt",
+            Self::Mt940 => "mt940",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "camt" => Some(Self::Camt),
+            "mt940" => Some(Self::Mt940),
+            _ => None,
+        }
+    }
+}
+
+/// `imports.file_name` of a fetch starts with this, which no file name can: `fints://camt`.
+pub const FETCH_MARKER: &str = "fints://";
+
+fn has_file_bookings(conn: &rusqlite::Connection, account: AccountId) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM imports WHERE account_id = ?1 AND file_name NOT LIKE ?2)",
+        params![account.0, format!("{FETCH_MARKER}%")],
+        |r| r.get(0),
+    )
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ImportCounts {
     pub read: usize,
@@ -225,14 +260,70 @@ impl Store {
     // ------------------------------------------------------------------ import
 
     /// Imports one file's data for one account in a single database transaction
-    /// (statement-import: Atomic per file, No duplicates).
+    /// (statement-import: Atomic per file, No duplicates). An account that is fetched as MT940
+    /// takes no files (bank-sync: Either fetch or files for MT940 accounts).
     pub fn import_batch(&mut self, account: AccountId, batch: &ImportBatch) -> Result<ImportCounts, StoreError> {
+        self.import(account, batch, None)
+    }
+
+    /// Imports one fetch of one account from the bank, all its parts as one statement, in a
+    /// single database transaction (bank-sync: No duplicates across fetch and file, Atomic per
+    /// account). The format of the first fetch stays the account's format; `batch.file_name`
+    /// is replaced by the fetch marker.
+    pub fn import_fetch(
+        &mut self,
+        account: AccountId,
+        format: FetchFormat,
+        batch: &ImportBatch,
+    ) -> Result<ImportCounts, StoreError> {
+        self.import(account, batch, Some(format))
+    }
+
+    /// The format the account is fetched in, once it was fetched.
+    pub fn fetched_as(&self, account: AccountId) -> Result<Option<FetchFormat>, StoreError> {
+        let format: Option<Option<String>> = self
+            .conn()
+            .query_row("SELECT fetched_as FROM accounts WHERE id = ?1", [account.0], |r| r.get(0))
+            .optional()?;
+        Ok(format.flatten().as_deref().and_then(FetchFormat::parse))
+    }
+
+    /// Whether the account holds bookings that came from export files.
+    pub fn has_file_bookings(&self, account: AccountId) -> Result<bool, StoreError> {
+        Ok(has_file_bookings(self.conn(), account)?)
+    }
+
+    fn import(
+        &mut self,
+        account: AccountId,
+        batch: &ImportBatch,
+        fetch: Option<FetchFormat>,
+    ) -> Result<ImportCounts, StoreError> {
         let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         let tx = self.conn_mut().transaction()?;
+        let fetched_as: Option<String> =
+            tx.query_row("SELECT fetched_as FROM accounts WHERE id = ?1", [account.0], |r| r.get(0))?;
+        let fetched_as = fetched_as.as_deref().and_then(FetchFormat::parse);
+        let file_name = match fetch {
+            // The same booking reads differently in MT940 and in a CAMT file, so the fingerprint
+            // cannot tell that it is one booking: such an account has one source only.
+            None if fetched_as == Some(FetchFormat::Mt940) => return Err(StoreError::FilledFromBank),
+            None => batch.file_name.to_owned(),
+            Some(format) => {
+                if fetched_as.is_some_and(|fixed| fixed != format) {
+                    return Err(StoreError::FormatFixed);
+                }
+                if format == FetchFormat::Mt940 && has_file_bookings(&tx, account)? {
+                    return Err(StoreError::HasFileBookings);
+                }
+                tx.execute("UPDATE accounts SET fetched_as = ?2 WHERE id = ?1", params![account.0, format.as_str()])?;
+                format!("{FETCH_MARKER}{}", format.as_str())
+            }
+        };
         tx.execute(
             "INSERT INTO imports (account_id, file_name, archive_name, file_sha256, imported_at, read, new, duplicate, pending_skipped)
              VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 0, ?6)",
-            params![account.0, batch.file_name, batch.archive_name, batch.file_sha256, now, batch.pending_skipped as i64],
+            params![account.0, file_name, batch.archive_name, batch.file_sha256, now, batch.pending_skipped as i64],
         )?;
         let import_id = tx.last_insert_rowid();
         let mut counts = ImportCounts {

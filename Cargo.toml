@@ -17,6 +17,7 @@ name = "restgeld"
 restgeld-core = { path = "crates/restgeld-core" }
 restgeld-camt = { path = "crates/restgeld-camt" }
 restgeld-store = { path = "crates/restgeld-store" }
+restgeld-fints = { path = "crates/restgeld-fints" }
 
 # GPUI from crates.io, pinned exactly; bump deliberately (design D2).
 gpui = "=0.3.0"

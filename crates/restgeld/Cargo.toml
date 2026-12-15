@@ -15,6 +15,7 @@ path = "src/main.rs"
 restgeld-core.workspace = true
 restgeld-store.workspace = true
 restgeld-camt.workspace = true
+restgeld-fints.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 anyhow.workspace = true

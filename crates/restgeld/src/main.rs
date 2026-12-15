@@ -85,7 +85,7 @@ fn desktop_prefers_reduced_motion() -> bool {
 }
 
 fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    restgeld::logging::init();
     let mut args = parse_args(std::env::args().skip(1))?;
     if args.demo {
         args.data_dir = Some(demo_dir()?);

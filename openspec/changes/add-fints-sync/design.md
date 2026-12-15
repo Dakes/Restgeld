@@ -16,6 +16,8 @@ See proposal.md for the motivation. What shapes the approach:
   2026-12-14 with an anonymous dialog and an invented control number: Atruvia (GLS) and DKB check
   it even anonymously and still answered 9078 for our number; savings banks, Deutsche Bank,
   Postbank, comdirect and Bank-Verlag accept any number anonymously.
+- `check_bank 43060967` on 2026-12-15 (task 2.6, through our own transport): "not registered
+  (9078)" for our number and for the invented one, so GLS does not know our number yet.
 - Measured on 2026-12-15 from the bank parameters of nine servers that answer anonymously: seven
   offer CAMT, Bank-Verlag and Consorsbank only MT940; banks keep between 90 and 805 days of
   bookings, one states no limit.
@@ -55,7 +57,7 @@ See proposal.md for the motivation. What shapes the approach:
 
 `crates/restgeld-fints` holds everything that speaks FinTS: the product number, the bank
 directory, the HTTPS transport, the adapter around the library, the wire reader (D3, D4), the
-flicker frames (D10) and the tools (D13, D14). It returns raw CAMT documents, mapped MT940
+flicker frames (D10) and the check tool (D13). It returns raw CAMT documents, mapped MT940
 bookings and plain result types; it depends neither on GPUI nor on the store. The app crate
 orchestrates (D5) and feeds the results into the import. This is the `restgeld-fints` crate the
 bootstrap design announced.
@@ -170,7 +172,9 @@ system's trust store: the same behaviour in the AppImage, under Nix and on Windo
 that someone installed on the machine (a company's TLS inspection, malware) cannot read the PIN.
 The price: such networks cannot fetch, and a CA that is distrusted is only removed with an
 update. `ring` instead of `aws-lc-rs` because the latter needs NASM and cmake on the Windows
-runner. Redirects are off, there is no proxy, the timeout is 60 seconds per message.
+runner. rustls 0.23.49 marks its ring provider as deprecated for lacking post-quantum key
+exchange; the code allows that one warning in one place. Moving to `aws-lc-rs` is a one-line
+change once a manual release run has shown that it builds on the Windows runner. Redirects are off, there is no proxy, the timeout is 60 seconds per message.
 
 ### D5 Driving the library without an async runtime
 
@@ -191,8 +195,11 @@ pending job and ends the dialog (bank-sync: Progress and cancel, Dialogs are end
 `<workspace>/data/fints/product-registration.txt`; an empty variable counts as unset (GitHub
 expands a missing secret to an empty string). It validates 1 to 25 ASCII letters and digits,
 fails the build on a malformed value without printing it, and writes the bytes XORed with a fixed
-pad into `$OUT_DIR`. It prints one `cargo::warning` saying only "embedded" or "not embedded", and
-declares `rerun-if-env-changed` and `rerun-if-changed` for the file.
+pad into `$OUT_DIR`. Where the variable is set (the release workflow), it prints one `cargo::warning`
+saying only "embedded" or "not embedded"; local builds stay quiet. It declares
+`rerun-if-env-changed`, and `rerun-if-changed` for the file or, while the file is missing, for
+the deepest of its folders that exists: Cargo reruns a script on every build when a watched path
+is missing.
 
 The XOR is obfuscation, not protection: the program must be able to decode the number and sends
 it to the bank in every dialog, so anyone can read it on their own machine. It meets the rule
@@ -295,10 +302,12 @@ The method is chosen once per connection (bank-connection: Approval method choic
 
 ### D11 Logs
 
-The library logs through `tracing`, whose `log` feature is on in our lock, so without a tracing
-subscriber its records reach `env_logger`. At info level they include return-code texts from the
-bank, which the library does not scrub. The app's logger therefore switches the target
-`fints_client` off entirely, and `restgeld-fints` logs on its own only bank code, host, return
+The library logs through `tracing`. In the app's build GPUI's dependencies switch on tracing's
+`log` feature, so without a tracing subscriber the library's records reach `env_logger`. At info
+level they include return-code texts from the bank, which the library does not scrub (a test
+captures such a record). The app's logger is therefore wrapped (`restgeld::logging`): it drops
+every record whose target starts with `fints_client`, whatever `RUST_LOG` asks for.
+`restgeld-fints` itself logs nothing so far; what it may log later is bank code, host, return
 code numbers and counts. The bank's texts go to the UI, never to the log.
 
 The PIN is held in a zeroizing wrapper on our side. The library keeps its own copy for the
@@ -336,24 +345,22 @@ lifetime of a dialog and does not zeroize it; dialogs last seconds to minutes.
 
 The Python probe in `data/fints/` stays as it is until the tool replaces it.
 
-### D14 Our own bank directory, generated from the official list
+### D14 The bank directory is the library's
 
-`crates/restgeld-fints/data/banks.csv` (tracked, UTF-8, `blz;bic;name;url`, first line a comment
-with the SHA-256 and date of the list it came from) is compiled in with `include_str!`; the Nix
-source filter gets a rule for it. `cargo run -p restgeld-fints --example bank_directory -- <list.csv>`
-generates it from the Deutsche Kreditwirtschaft's CSV: rows with an 8-digit bank code and a
-PIN/TAN address, first row per bank code, failing on a non-https address or two different
-addresses for one bank code. `packaging/release.sh` compares the SHA-256 of the newest CSV in
-`data/fints/` (when that folder exists) with the file's first line and stops when they differ.
+The directory is the one compiled into `fints-client` (`all_banks`, `bank_by_blz`): a copy of the
+Deutsche Kreditwirtschaft's list with bank code, BIC, name and PIN/TAN address. The app searches
+it by name and bank code, and D4 accepts no other address. With no address typed by hand there
+is no way to talk a user into sending a PIN to a foreign server.
 
-The library's own directory is not used for addresses; the adapter builds its `BankConfig` from
-our entry and takes only the library's quirk profile for the bank code. Reasons: our list is the
-one the registration office sends us and is fresher than the library's copy (compared on
-2026-12-15: the library's list is of 2026-05-20, ours of 2026-10-12; all 1,714 shared bank codes
-have the same address, the library lacks 2 new banks and still lists 22 that merged away); no
-library update can change where a PIN goes; and with no address typed by hand there is no way to talk a user
-into sending a PIN to a foreign server. Publishing bank code, name and address is what
-`fints-client`, `fints-rs` and `fints-institute-db` already do with the same list.
+Compared on 2026-12-15 with the official list of 2026-10-12: the library's copy is of
+2026-05-20; all 1,714 bank codes they share have the same address; it lacks 2 banks that are
+new since then and still lists 22 that merged away. The maintainer decided against an own copy
+generated from the official list (2026-12-15): a few months of lag touch very few users, and it
+saves a step at every release. If a bank is missing or its address is outdated, the fix is a
+library bump or, should upstream stop updating, an own directory as a later change.
+
+Because the list decides where a PIN goes, the review of a library bump (D2, AGENTS.md) includes
+it: every address that changed or is new is compared with the official list in `data/fints/`.
 
 ### D15 Nix: the release binary by default
 

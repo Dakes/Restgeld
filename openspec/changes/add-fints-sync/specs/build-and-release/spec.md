@@ -47,17 +47,6 @@ The repository SHALL hold, in one file, the version, download address and hash o
 - **WHEN** the maintainer runs the pin step while the release workflow is still building
 - **THEN** the step fails saying that release 0.2.0 has no Linux binary yet, and changes nothing
 
-### Requirement: Bank directory at release
-The bank directory SHALL be a tracked file generated from the Deutsche Kreditwirtschaft's list of FinTS banks by a tool in the repository, holding only bank code, name and PIN/TAN server address. `packaging/release.sh` SHALL refuse to release while a bank list in `data/fints/` is newer than the directory generated from it. The tool SHALL reject a list with an address that is not https or with two addresses for one bank code.
-
-#### Scenario: New list arrived
-- **WHEN** the maintainer saved a newer bank list in `data/fints/` and runs `packaging/release.sh patch` without regenerating the directory
-- **THEN** the script stops and names the command that regenerates the directory
-
-#### Scenario: Regenerate
-- **WHEN** the maintainer runs the tool on a list with 1,716 bank codes that have a PIN/TAN address
-- **THEN** the directory file holds those 1,716 bank codes with their names and addresses and nothing else from the list
-
 ## MODIFIED Requirements
 
 ### Requirement: Nix package

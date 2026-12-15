@@ -27,7 +27,7 @@ In a build without a compiled-in number the bank connections area SHALL say that
 - **THEN** the bank connections area explains the missing registration, offers no "Connect a bank", and file import works as before
 
 ### Requirement: Bank search
-To connect, the user SHALL pick the bank from a built-in directory by typing part of its name or its bank code (BLZ). The directory SHALL be the Deutsche Kreditwirtschaft's list of FinTS banks as of the release and the only source of server addresses: there SHALL be no way to type an address. Every dialog SHALL go to the directory's current address for the connection's bank code.
+To connect, the user SHALL pick the bank from a built-in directory by typing part of its name or its bank code (BLZ). The directory SHALL be a copy of the Deutsche Kreditwirtschaft's list of FinTS banks, compiled into the app, and the only source of server addresses: there SHALL be no way to type an address. Every dialog SHALL go to the directory's current address for the connection's bank code.
 
 #### Scenario: Search by name
 - **WHEN** the user types "muster" into the bank search

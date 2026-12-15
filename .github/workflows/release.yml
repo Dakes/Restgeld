@@ -16,6 +16,17 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+      # Without the number a release could not fetch from banks (build-and-release: FinTS
+      # registration in release builds). A run started by hand builds without it.
+      - name: A tag needs the FinTS product registration number
+        if: github.ref_type == 'tag'
+        env:
+          FINTS_PRODUCT_ID: ${{ secrets.FINTS_PRODUCT_ID }}
+        run: |
+          if [ -z "$FINTS_PRODUCT_ID" ]; then
+            echo "::error::The repository secret FINTS_PRODUCT_ID is empty; a release needs it."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Version from Cargo.toml, which a tag must equal
         id: version
@@ -45,6 +56,9 @@ jobs:
             file desktop-file-utils perl
       - run: rustup show active-toolchain || rustup toolchain install
       - name: Build AppImage
+        # On the step, so the other actions of the job never see the number.
+        env:
+          RESTGELD_FINTS_PRODUCT_ID: ${{ secrets.FINTS_PRODUCT_ID }}
         run: bash packaging/build-appimage.sh "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -63,6 +77,8 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       # PowerShell, not bash: the vendored OpenSSL needs Strawberry Perl, not Git's MSYS perl.
       - name: Build restgeld.exe
+        env:
+          RESTGELD_FINTS_PRODUCT_ID: ${{ secrets.FINTS_PRODUCT_ID }}
         run: cargo build --release --locked -p restgeld
       - name: Zip
         run: |

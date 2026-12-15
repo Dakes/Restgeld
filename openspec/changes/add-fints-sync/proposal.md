@@ -9,7 +9,7 @@ bookings from German banks itself, directly from the bank and without any servic
 ## What Changes
 
 - Bank connections: the user connects one or more banks, found by name or bank code in a
-  built-in directory generated from the Deutsche Kreditwirtschaft's list, with the online banking
+  built-in directory (a copy of the Deutsche Kreditwirtschaft's list), with the online banking
   login name and PIN. Server addresses come from that directory only.
 - Fetching: "Fetch now" on a connection, "Fetch all" for several, and an optional fetch at start
   (setting, off by default). Bookings are fetched as CAMT where the bank offers it and go through
@@ -50,13 +50,11 @@ bookings from German banks itself, directly from the bank and without any servic
   marked "soon".
 - `build-and-release`: release builds carry the FinTS product registration number and a tagged
   release without it fails; other builds work without it; the flake's default package is the
-  release binary, pinned after each release; the bank directory is regenerated from the official
-  list before a release.
+  release binary, pinned after each release.
 
 ## Impact
 
-- New crate `crates/restgeld-fints` (GPUI-free): product number, bank directory and its
-  generator, HTTPS transport, the adapter around `fints-client`, extraction of the CAMT
+- New crate `crates/restgeld-fints` (GPUI-free): product number, bank search, HTTPS transport, the adapter around `fints-client`, extraction of the CAMT
   documents, the MT940 mapping, the check tool as an example.
 - `crates/restgeld-store`: migration `002` (bank connections, their accounts, the fetch format
   of an account), stored session data and optional PIN; no change to migration `001`.
@@ -64,9 +62,9 @@ bookings from German banks itself, directly from the bank and without any servic
   the setting "Fetch at start", both locale files, fetch orchestration next to the file import.
 - `.github/workflows/release.yml`: the secret `FINTS_PRODUCT_ID` reaches both build steps; a tag
   without it fails.
-- `flake.nix`, `packaging/nix/release.json`, `packaging/release.sh` (directory check, pin step).
+- `flake.nix`, `packaging/nix/release.json`, `packaging/release.sh` (pin step).
 - README, README.de, CHANGELOG, NOTICES (new MIT notices, Mozilla's root CA list, the bank
-  directory's source), AGENTS.md (privacy principle: FinTS is no longer "planned"; where the
+  directory inside the library), AGENTS.md (privacy principle: FinTS is no longer "planned"; where the
   number lives; the release routine).
 - The app opens network connections for the first time: only to the FinTS server of a connected
   bank, only over HTTPS.

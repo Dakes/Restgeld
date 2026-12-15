@@ -19,9 +19,9 @@ could be done right away.
 
 ## Principles, in priority order
 
-1. **Privacy.** Data never leaves the computer: no network access (the planned FinTS sync talks to
-   the user's bank only), no telemetry. Never log names, IBANs, amounts, remittance texts or
-   passwords.
+1. **Privacy.** Data never leaves the computer: the only network access is the FinTS sync, which
+   talks to the user's bank and nothing else; no telemetry. Never log names, IBANs, amounts,
+   remittance texts, PINs, TANs or passwords.
 2. **Correct money.** Integer cents (`i64`), never floating point. "Free to spend" uses the
    cautious case.
 3. **User data survives every update:** databases and settings files of older versions keep
@@ -77,9 +77,27 @@ specs, tests, and README and CHANGELOG when users see it.
 - A new format or bank quirk gets an invented fixture in `crates/restgeld-camt/tests/fixtures/`
   with the same shape, never a real export.
 
+**FinTS**
+
+- The FinTS product registration number exists at compile time only: `crates/restgeld-fints/build.rs`
+  takes it from `RESTGELD_FINTS_PRODUCT_ID` (the release workflow, from a repository secret) or
+  from the git-ignored `data/fints/product-registration.txt`. It never goes into a tracked file,
+  test, fixture, log, doc or commit message, and there is no way to enter one at run time. Tests
+  use invented numbers.
+
 **Dependencies**
 
 - Give a one-line reason in the change; default features off unless needed.
+- `fints-client` and `fints-client-derive` handle the user's PIN. A version bump of either is its
+  own commit and needs a review of the code changes first:
+  - diff `src/` and `build.rs` of both crates between the old and the new version;
+  - compare the new crate with its repository at the commit named in `.cargo_vcs_info.json`;
+  - look for new dependencies, for anything that can send, read files or read the environment,
+    and for new segments on the read path (the transport's allow-list must still cover them);
+  - its bank list (`data/fints_institutes.csv`) decides where a PIN goes: compare every address
+    that changed or is new with the official list in `data/fints/`.
+
+  The commit message says that the review was done.
 
 **Packaging**
 

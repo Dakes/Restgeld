@@ -1,0 +1,726 @@
+//! [`Bank`] over the `FinTS` library (add-fints-sync, design D2, D3 and D5).
+//!
+//! The library runs the dialog; this module keeps it between steps, maps its types to ours,
+//! takes the raw CAMT documents from the wire and cross-checks what the library returned
+//! against what the bank really sent.
+
+use std::{sync::Arc, time::Duration};
+
+use chrono::{Datelike, NaiveDate};
+use fints_client::{
+    AccountBalance, BankConfig, Blz, Category, FinTSError, Pin as LibraryPin, ProductId, SecurityFunction,
+    SessionState, TanMedia, Transaction, TransportKind, UserId,
+    jiff::{Timestamp, civil::Date},
+    jobs::{
+        self, AccountInfo, BankClient, Credentials, Dialog, JobKind, Opened, Range, Resume, Statement, Support,
+        TanChallenge, TanKind,
+    },
+    return_code::Credentials as CredentialsProblem,
+};
+use restgeld_core::{Money, TransactionData};
+
+use crate::{
+    ProductNumber,
+    bank::{
+        Access, Approval, Balance, Bank, BankAccount, BankError, Ended, Fetched, Format, Method, Outcome, Period,
+        Picture, Step, WrongTan,
+    },
+    block_on, directory,
+    transport::BankTransport,
+    wire,
+};
+
+/// Connects to the bank of `access`. Sends nothing yet.
+pub fn connect(access: &Access) -> Result<Box<dyn Bank>, BankError> {
+    let number = ProductNumber::built_in().ok_or(BankError::NoRegistration)?;
+    let bank = directory::lookup(&access.blz).ok_or(BankError::UnknownBank)?;
+    // The library's entry carries the bank's quirk profile; its address is the directory's.
+    let config = fints_client::bank_by_blz(&access.blz).filter(|config| config.url.as_str() == bank.url);
+    let transport = BankTransport::new(&bank.url).map_err(|_| BankError::Refused)?;
+    Ok(Box::new(FintsBank::new(access, &number, config.ok_or(BankError::UnknownBank)?, Arc::new(transport))))
+}
+
+/// What a traced connection sent and got: per message the segment names and the return code
+/// numbers, never a text. For the check tool.
+#[derive(Debug)]
+pub struct Trace(Arc<BankTransport>);
+
+impl Trace {
+    /// The lines noted since the last call.
+    pub fn take(&self) -> Vec<String> {
+        self.0.take_trace()
+    }
+}
+
+/// Like [`connect`], and notes every message for the check tool.
+pub fn connect_traced(access: &Access) -> Result<(Box<dyn Bank>, Trace), BankError> {
+    let number = ProductNumber::built_in().ok_or(BankError::NoRegistration)?;
+    let bank = directory::lookup(&access.blz).ok_or(BankError::UnknownBank)?;
+    let config = fints_client::bank_by_blz(&access.blz).filter(|config| config.url.as_str() == bank.url);
+    let transport = Arc::new(BankTransport::new(&bank.url).map_err(|_| BankError::Refused)?);
+    transport.trace();
+    let fints = FintsBank::new(access, &number, config.ok_or(BankError::UnknownBank)?, transport.clone());
+    Ok((Box::new(fints), Trace(transport)))
+}
+
+/// The job that waits for an approval, with the library's ticket to go on.
+enum Waiting {
+    Open(Resume<Opened>),
+    Fetch(Resume<Statement>, Format),
+    Balance(Resume<Option<AccountBalance>>),
+}
+
+struct FintsBank {
+    client: BankClient,
+    credentials: Credentials,
+    state: SessionState,
+    transport: Arc<BankTransport>,
+    dialog: Option<Dialog>,
+    accounts: Vec<AccountInfo>,
+    waiting: Option<Waiting>,
+}
+
+impl FintsBank {
+    fn new(access: &Access, number: &ProductNumber, config: BankConfig, transport: Arc<BankTransport>) -> Self {
+        let user = UserId::new(access.login_name.as_str());
+        // A stored session that cannot be read is dropped; the next dialog builds a new one.
+        let state = access
+            .session
+            .as_deref()
+            .and_then(|json| SessionState::from_json(json).ok())
+            .unwrap_or_else(|| SessionState::new(&Blz::new(access.blz.as_str()), &user));
+        let client = BankClient::new(config, ProductId::new(number.expose())).with_transport(transport.clone());
+        let credentials = Credentials::new(user, LibraryPin::new(access.pin.expose()));
+        Self { client, credentials, state, transport, dialog: None, accounts: Vec::new(), waiting: None }
+    }
+
+    fn dialog(&mut self) -> Result<&mut Dialog, BankError> {
+        self.dialog.as_mut().ok_or(BankError::Internal)
+    }
+
+    fn account(&self, account: &BankAccount) -> Result<fints_client::Account, BankError> {
+        let info = self.accounts.iter().find(|info| identifier(info) == account.identifier);
+        info.ok_or(BankError::Internal)?.account().map_err(|_| BankError::FormatNotOffered)
+    }
+
+    fn opened(&mut self, step: jobs::Step<Opened>) -> Result<Step, BankError> {
+        match step {
+            jobs::Step::Done(done) => {
+                self.accounts = done.value.accounts;
+                let capabilities = self.dialog()?.capabilities(&[]);
+                let accounts = self.accounts.iter().map(|info| {
+                    let support = capabilities
+                        .accounts
+                        .iter()
+                        .find(|account| account.key == info.key)
+                        .and_then(|account| account.job(JobKind::Transactions))
+                        .map(|job| &job.support);
+                    let (format, days_kept) = match support {
+                        Some(Support::Available { code: "HKCAZ", days_stored, .. }) => {
+                            (Some(Format::Camt), *days_stored)
+                        }
+                        Some(Support::Available { code: "HKKAZ", days_stored, .. }) => {
+                            (Some(Format::Mt940), *days_stored)
+                        }
+                        _ => (None, None),
+                    };
+                    BankAccount {
+                        identifier: identifier(info),
+                        product_name: info.product_name.clone().filter(|name| !name.trim().is_empty()),
+                        format,
+                        days_kept,
+                    }
+                });
+                Ok(Step::Done(Outcome::Opened(accounts.collect())))
+            }
+            jobs::Step::NeedTan(challenge, resume) => {
+                self.waiting = Some(Waiting::Open(resume));
+                Ok(Step::Approval(approval(&challenge)))
+            }
+            _ => Err(BankError::Internal),
+        }
+    }
+
+    fn fetched(&mut self, step: jobs::Step<Statement>, format: Format) -> Result<Step, BankError> {
+        match step {
+            jobs::Step::Done(done) => {
+                let pending = done.value.pending.reported().map_or(0, <[Transaction]>::len);
+                let fetched = settle_fetch(format, &self.transport.take_answers(), &done.value.booked, pending)?;
+                Ok(Step::Done(Outcome::Fetched(fetched)))
+            }
+            jobs::Step::NeedTan(challenge, resume) => {
+                self.waiting = Some(Waiting::Fetch(resume, format));
+                Ok(Step::Approval(approval(&challenge)))
+            }
+            _ => Err(BankError::Internal),
+        }
+    }
+
+    fn balanced(&mut self, step: jobs::Step<Option<AccountBalance>>) -> Result<Step, BankError> {
+        match step {
+            jobs::Step::Done(done) => {
+                let balance = match done.value {
+                    Some(balance) => Some(Balance {
+                        cents: balance.currency.to_minor(balance.amount).ok_or(BankError::Incomplete)?,
+                        currency: balance.currency.as_str().to_owned(),
+                        date: balance.date.and_then(naive),
+                    }),
+                    None => None,
+                };
+                let balance = settle_balance(&self.transport.take_answers(), balance)?;
+                Ok(Step::Done(Outcome::Balance(balance)))
+            }
+            jobs::Step::NeedTan(challenge, resume) => {
+                self.waiting = Some(Waiting::Balance(resume));
+                Ok(Step::Approval(approval(&challenge)))
+            }
+            _ => Err(BankError::Internal),
+        }
+    }
+
+    /// Goes on with the waiting job: asks for the outcome of an app approval, or hands in a TAN.
+    fn resume(&mut self, tan: Option<&str>) -> Result<Step, BankError> {
+        let waiting = self.waiting.take().ok_or(BankError::NothingPending)?;
+        let dialog = self.dialog.as_mut().ok_or(BankError::Internal)?;
+        macro_rules! go_on {
+            ($resume:expr) => {
+                match tan {
+                    Some(tan) => block_on(dialog.submit_tan($resume, tan)),
+                    None => block_on(dialog.poll($resume)),
+                }
+                .map_err(bank_error)
+            };
+        }
+        match waiting {
+            Waiting::Open(resume) => {
+                let step = go_on!(resume)?;
+                self.opened(step)
+            }
+            Waiting::Fetch(resume, format) => {
+                let step = go_on!(resume)?;
+                self.fetched(step, format)
+            }
+            Waiting::Balance(resume) => {
+                let step = go_on!(resume)?;
+                self.balanced(step)
+            }
+        }
+    }
+}
+
+impl Bank for FintsBank {
+    fn methods(&mut self) -> Result<Vec<Method>, BankError> {
+        self.transport.begin_job();
+        let done = block_on(jobs::synchronise(&self.client, &self.credentials, &self.state)).map_err(bank_error)?;
+        self.state = done.value;
+        let allowed = &self.state.allowed_security_functions;
+        let methods = self.state.tan_methods().into_iter().filter(|method| allowed.contains(&method.security_function));
+        Ok(methods
+            .map(|method| Method {
+                id: method.security_function.as_str().to_owned(),
+                name: method.name.trim().to_owned(),
+                app_approval: method.is_decoupled,
+            })
+            .collect())
+    }
+
+    fn choose_method(&mut self, id: &str) {
+        self.state = self.state.clone().with_tan_method(&SecurityFunction::new(id));
+    }
+
+    fn open(&mut self) -> Result<Step, BankError> {
+        self.transport.begin_job();
+        let (dialog, step) = block_on(jobs::open(&self.client, &self.credentials, &self.state)).map_err(bank_error)?;
+        self.dialog = Some(dialog);
+        self.opened(step)
+    }
+
+    fn fetch(&mut self, account: &BankAccount, format: Format, period: Period) -> Result<Step, BankError> {
+        let target = self.account(account)?;
+        // Older than any bank keeps: the library moves the start to the bank's storage period.
+        let from = period.from.and_then(civil).unwrap_or(Date::constant(2000, 1, 1));
+        let range = Range::new(from, civil(period.to).ok_or(BankError::Internal)?);
+        let wanted = match format {
+            Format::Camt => jobs::Format::Camt,
+            Format::Mt940 => jobs::Format::Mt940,
+        };
+        self.transport.begin_job();
+        let step = block_on(jobs::transactions(self.dialog()?, &target, range, wanted)).map_err(bank_error)?;
+        self.fetched(step, format)
+    }
+
+    fn balance(&mut self, account: &BankAccount) -> Result<Step, BankError> {
+        let target = self.account(account)?;
+        self.transport.begin_job();
+        let step = block_on(jobs::balance(self.dialog()?, &target)).map_err(bank_error)?;
+        self.balanced(step)
+    }
+
+    fn poll(&mut self) -> Result<Step, BankError> {
+        self.resume(None)
+    }
+
+    fn submit_tan(&mut self, tan: &str) -> Result<Step, BankError> {
+        self.resume(Some(tan))
+    }
+
+    fn cancel(&mut self) {
+        let (Some(waiting), Some(dialog)) = (self.waiting.take(), self.dialog.as_mut()) else { return };
+        // Sends nothing; the dialog is ended by `end`.
+        let _ = match waiting {
+            Waiting::Open(resume) => dialog.cancel(resume),
+            Waiting::Fetch(resume, _) => dialog.cancel(resume),
+            Waiting::Balance(resume) => dialog.cancel(resume),
+        };
+    }
+
+    fn end(mut self: Box<Self>) -> Ended {
+        self.cancel();
+        let state = match self.dialog.take() {
+            Some(dialog) => block_on(dialog.end()).unwrap_or(self.state),
+            None => self.state,
+        };
+        Ended { session: state.to_json().ok(), login_name: state.user_id.as_str().to_owned() }
+    }
+}
+
+/// One account's statements from the answers of its job and the library's result. The library
+/// drops a statement part it cannot read with only a log line, so what it returned is checked
+/// against what the bank sent (design D3).
+fn settle_fetch(
+    format: Format,
+    answers: &[Vec<u8>],
+    booked: &[Transaction],
+    pending: usize,
+) -> Result<Fetched, BankError> {
+    let mut sent = wire::Statements::default();
+    for answer in answers {
+        let part = wire::statements(answer).map_err(|_| BankError::Incomplete)?;
+        sent.camt_booked.extend(part.camt_booked);
+        sent.camt_pending.extend(part.camt_pending);
+        sent.mt940_booked_lines += part.mt940_booked_lines;
+    }
+    match format {
+        // The raw documents go to restgeld's own parser, which fails loudly on a bad one.
+        Format::Camt => Ok(Fetched::Camt { booked: sent.camt_booked, pending: sent.camt_pending }),
+        Format::Mt940 if sent.mt940_booked_lines != booked.len() => Err(BankError::Incomplete),
+        Format::Mt940 => Ok(Fetched::Mt940 { booked: booked.iter().map(booking).collect::<Result<_, _>>()?, pending }),
+    }
+}
+
+/// The library reports a balance segment it cannot read like no balance at all.
+fn settle_balance(answers: &[Vec<u8>], balance: Option<Balance>) -> Result<Option<Balance>, BankError> {
+    if balance.is_some() {
+        return Ok(balance);
+    }
+    for answer in answers {
+        if wire::statements(answer).map_err(|_| BankError::Incomplete)?.balance {
+            return Err(BankError::Incomplete);
+        }
+    }
+    Ok(None)
+}
+
+/// The IBAN, or the account number where the bank reports no IBAN.
+fn identifier(info: &AccountInfo) -> String {
+    match (&info.iban, &info.number) {
+        (Some(iban), _) => iban.as_str().to_owned(),
+        (None, Some(number)) => number.clone(),
+        (None, None) => String::new(),
+    }
+}
+
+fn civil(date: NaiveDate) -> Option<Date> {
+    Date::new(i16::try_from(date.year()).ok()?, i8::try_from(date.month()).ok()?, i8::try_from(date.day()).ok()?).ok()
+}
+
+fn naive(date: Date) -> Option<NaiveDate> {
+    NaiveDate::from_ymd_opt(i32::from(date.year()), u32::try_from(date.month()).ok()?, u32::try_from(date.day()).ok()?)
+}
+
+fn filled(text: Option<&String>) -> Option<String> {
+    text.map(|text| text.trim()).filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
+/// Maps one MT940 booking of the library to restgeld's transaction (design D3).
+fn booking(transaction: &Transaction) -> Result<TransactionData, BankError> {
+    // A fraction of a cent or a date out of range is no booking we may store.
+    let cents = transaction.currency.to_minor(transaction.amount).ok_or(BankError::Incomplete)?;
+    let ultimate = if cents < 0 { &transaction.ultimate_creditor } else { &transaction.ultimate_debtor };
+    Ok(TransactionData {
+        booking_date: naive(transaction.date).ok_or(BankError::Incomplete)?,
+        value_date: transaction.valuta_date.and_then(naive),
+        amount: Money::from_cents(cents),
+        currency: transaction.currency.as_str().to_owned(),
+        counterparty_name: filled(transaction.applicant_name.as_ref()),
+        counterparty_iban: transaction.applicant_iban.as_ref().map(|iban| iban.as_str().to_owned()),
+        ultimate_counterparty: filled(ultimate.as_ref()),
+        creditor_id: filled(transaction.creditor_id.as_ref()),
+        mandate_ref: filled(transaction.mandate_id.as_ref()),
+        end_to_end_id: filled(transaction.end_to_end_id.as_ref()),
+        bank_ref: filled(transaction.bank_reference.as_ref()),
+        remittance: filled(transaction.purpose.as_ref()),
+        entry_info: filled(transaction.posting_text.as_ref()),
+        bank_tx_code: filled(transaction.gvc.as_ref()),
+        purpose_code: filled(transaction.purpose_code.as_ref()),
+    })
+}
+
+/// What the bank wants, in our terms.
+fn approval(challenge: &TanChallenge) -> Approval {
+    let message = challenge.challenge.as_str().trim().to_owned();
+    match &challenge.kind {
+        TanKind::Decoupled { auto_polling_allowed, .. } => {
+            // The bank says when it may be asked first; never sooner than a second.
+            let wait = challenge
+                .not_before
+                .and_then(|at| Duration::try_from(at.duration_since(Timestamp::now())).ok())
+                .unwrap_or_default()
+                .max(Duration::from_secs(1));
+            Approval::App { message, wait, automatic: *auto_polling_allowed != Some(false) }
+        }
+        TanKind::Typed { media } => {
+            let (picture, flicker) = match media {
+                Some(TanMedia::Image { mime_type, data }) => {
+                    (Some(Picture { mime: mime_type.clone(), data: data.clone() }), None)
+                }
+                Some(TanMedia::Flicker(code)) => (None, Some(code.clone())),
+                None => (None, None),
+            };
+            let wrong = challenge.rejected.as_ref().map(|rejected| WrongTan { attempts_left: rejected.attempts_left });
+            Approval::Tan { message, picture, flicker, wrong }
+        }
+    }
+}
+
+/// The library's error in our terms. Only `Bank::message` and `ApprovalRejected::message` carry
+/// text from the bank, for the UI.
+#[allow(clippy::needless_pass_by_value)] // the signature `map_err` wants
+fn bank_error(error: FinTSError) -> BankError {
+    if let Some(bank) = error.bank_error() {
+        if bank.codes().iter().any(|code| code.code.as_str() == "9078") {
+            return BankError::NotRegistered;
+        }
+        let (code, message) = (bank.code().code.as_str().to_owned(), bank.code().text.trim().to_owned());
+        return match bank.category() {
+            Category::Credentials(CredentialsProblem::Locked) => BankError::Locked,
+            Category::Credentials(_) => BankError::PinRejected,
+            Category::Tan => BankError::ApprovalRejected { code, message },
+            _ => BankError::Bank { code, message },
+        };
+    }
+    match error {
+        FinTSError::DecoupledMaxPolls(_) => BankError::ApprovalTimeout,
+        FinTSError::Timeout => BankError::Unreachable,
+        FinTSError::Transport { kind, .. } => match kind {
+            TransportKind::Tls => BankError::Certificate,
+            TransportKind::Config => BankError::Refused,
+            TransportKind::Decode => BankError::Unexpected,
+            _ => BankError::Unreachable,
+        },
+        FinTSError::Http { .. } | FinTSError::InvalidResponse(_) | FinTSError::Parse(_) => BankError::Unexpected,
+        FinTSError::VersionMismatch(_) | FinTSError::NoBpd { .. } | FinTSError::AccountNotAddressable { .. } => {
+            BankError::FormatNotOffered
+        }
+        _ => BankError::Internal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::{Arc, atomic::Ordering},
+        time::Duration,
+    };
+
+    use chrono::NaiveDate;
+    use fints_client::{
+        BankConfig, ChallengeText, Currency, FinTSError, Iban, TanMedia, Transaction, TransactionStatus, TransportKind,
+        jiff::civil::Date,
+        jobs::{TanChallenge, TanKind},
+    };
+
+    use super::{FintsBank, approval, bank_error, booking, settle_balance, settle_fetch};
+    use crate::{
+        ProductNumber,
+        bank::{Access, Approval, Balance, Bank, BankError, Fetched, Format, Pin},
+        check::message,
+        transport::{
+            Limits,
+            tests::{Reply, bank, trusting},
+        },
+    };
+
+    /// An invented MT940 booking as the library hands it over.
+    fn transaction(amount: &str) -> Transaction {
+        Transaction {
+            date: Date::constant(2026, 12, 15),
+            valuta_date: Some(Date::constant(2026, 12, 14)),
+            amount: amount.parse().unwrap(),
+            currency: Currency::new("EUR"),
+            applicant_name: Some(" Stadtwerke Musterstadt ".to_owned()),
+            applicant_iban: Some(Iban::new("DE00123456780000000001")),
+            applicant_bic: None,
+            purpose: Some("Abschlag Dezember".to_owned()),
+            posting_text: Some("Lastschrift".to_owned()),
+            customer_reference: None,
+            bank_reference: Some("REF-1".to_owned()),
+            booking_id: None,
+            gvc: Some("105".to_owned()),
+            prima_nota: None,
+            purpose_code: Some("  ".to_owned()),
+            mandate_id: Some("M-123".to_owned()),
+            end_to_end_id: Some("E2E-1".to_owned()),
+            creditor_id: Some("DE98ZZZ09999999999".to_owned()),
+            debtor_id: None,
+            ultimate_debtor: Some("Zahler".to_owned()),
+            ultimate_creditor: Some("Empfänger".to_owned()),
+            reversal: false,
+            original_amount: None,
+            fees: None,
+            return_reason: None,
+            sequence_type: None,
+            raw: serde_json::Value::Null,
+            status: TransactionStatus::Booked,
+        }
+    }
+
+    #[test]
+    fn mt940_booking_maps_all_fields() {
+        let data = booking(&transaction("-85.00")).unwrap();
+        assert_eq!(data.booking_date, NaiveDate::from_ymd_opt(2026, 12, 15).unwrap());
+        assert_eq!(data.value_date, NaiveDate::from_ymd_opt(2026, 12, 14));
+        assert_eq!(data.amount.cents(), -8500);
+        assert_eq!(data.currency, "EUR");
+        assert_eq!(data.counterparty_name.as_deref(), Some("Stadtwerke Musterstadt"));
+        assert_eq!(data.counterparty_iban.as_deref(), Some("DE00123456780000000001"));
+        // A debit names who was paid in the end, a credit who paid.
+        assert_eq!(data.ultimate_counterparty.as_deref(), Some("Empfänger"));
+        assert_eq!(booking(&transaction("12.5")).unwrap().ultimate_counterparty.as_deref(), Some("Zahler"));
+        assert_eq!(data.creditor_id.as_deref(), Some("DE98ZZZ09999999999"));
+        assert_eq!(data.mandate_ref.as_deref(), Some("M-123"));
+        assert_eq!(data.end_to_end_id.as_deref(), Some("E2E-1"));
+        assert_eq!(data.bank_ref.as_deref(), Some("REF-1"));
+        assert_eq!(data.remittance.as_deref(), Some("Abschlag Dezember"));
+        assert_eq!(data.entry_info.as_deref(), Some("Lastschrift"));
+        assert_eq!(data.bank_tx_code.as_deref(), Some("105"));
+        // A blank field is an empty field.
+        assert_eq!(data.purpose_code, None);
+    }
+
+    /// An answer of the bank with one `HIKAZ` holding this many booking lines.
+    fn hikaz(lines: usize) -> Vec<u8> {
+        let booked = format!("\r\n:20:X{}\r\n-", "\r\n:61:2612150115DR85,00NDDTNONREF".repeat(lines));
+        format!("HNHBK:1:3+1'HIKAZ:2:7:3+@{}@{booked}'HNHBS:3:1+1'", booked.len()).into_bytes()
+    }
+
+    #[test]
+    fn mt940_booking_count_mismatch_fails_the_account() {
+        let two = [transaction("-85.00"), transaction("-85.00")];
+        // Two parts with three bookings on the wire, two from the library: one part was dropped.
+        let answers = [hikaz(2), hikaz(1)];
+        assert_eq!(settle_fetch(Format::Mt940, &answers, &two, 0), Err(BankError::Incomplete));
+        // All there: mapped and counted.
+        let Ok(Fetched::Mt940 { booked, pending }) = settle_fetch(Format::Mt940, &[hikaz(1), hikaz(1)], &two, 4) else {
+            panic!("expected the two bookings");
+        };
+        assert_eq!((booked.len(), pending), (2, 4));
+        // An answer that cannot be read at all fails as well.
+        assert_eq!(settle_fetch(Format::Mt940, &[b"HIKAZ:2:7:3+@99@x'".to_vec()], &[], 0), Err(BankError::Incomplete));
+    }
+
+    #[test]
+    fn camt_documents_come_from_the_wire_whatever_the_library_parsed() {
+        let (one, two, pending) = ("<Document>1</Document>", "<Document>2</Document>", "<Document>p</Document>");
+        let part = |booked: &str, rest: &str| {
+            format!("HNHBK:1:3+1'HICAZ:2:1:3+DE00:X+camt+@{}@{booked}{rest}'HNHBS:3:1+1'", booked.len()).into_bytes()
+        };
+        let answers = [part(one, ""), part(two, &format!("+@{}@{pending}", pending.len()))];
+        let fetched = settle_fetch(Format::Camt, &answers, &[], 0).unwrap();
+        let expected = Fetched::Camt {
+            booked: vec![one.as_bytes().to_vec(), two.as_bytes().to_vec()],
+            pending: vec![pending.as_bytes().to_vec()],
+        };
+        assert_eq!(fetched, expected);
+    }
+
+    #[test]
+    fn unread_balance_segment_fails_the_account() {
+        let with = b"HNHBK:1:3+1'HISAL:2:7:3+x'HNHBS:3:1+1'".to_vec();
+        let without = b"HNHBK:1:3+1'HIRMS:2:2:3+3010::keine Daten'HNHBS:3:1+1'".to_vec();
+        assert_eq!(settle_balance(std::slice::from_ref(&with), None), Err(BankError::Incomplete));
+        assert_eq!(settle_balance(&[without], None), Ok(None));
+        let balance = Balance { cents: 197_743, currency: "EUR".to_owned(), date: None };
+        assert_eq!(settle_balance(&[with], Some(balance.clone())), Ok(Some(balance)));
+    }
+
+    #[test]
+    fn mt940_amount_with_fraction_of_a_cent_fails() {
+        assert_eq!(booking(&transaction("3.205")), Err(BankError::Incomplete));
+        assert_eq!(booking(&transaction("3.20")).unwrap().amount.cents(), 320);
+        assert_eq!(booking(&transaction("3.2000")).unwrap().amount.cents(), 320);
+    }
+
+    fn challenge(kind: TanKind) -> TanChallenge {
+        TanChallenge {
+            challenge: ChallengeText::new(" Bitte freigeben "),
+            challenge_markup: false,
+            kind,
+            valid_until: None,
+            not_before: None,
+            payee_check: None,
+            rejected: None,
+        }
+    }
+
+    #[test]
+    fn app_approval_keeps_the_banks_rule_on_automatic_asking() {
+        let decoupled = |auto| TanKind::Decoupled {
+            first_wait: None,
+            next_wait: None,
+            max_polls: None,
+            polls_done: 0,
+            auto_polling_allowed: auto,
+        };
+        let expect = |automatic| Approval::App {
+            message: "Bitte freigeben".to_owned(),
+            wait: Duration::from_secs(1),
+            automatic,
+        };
+        assert_eq!(approval(&challenge(decoupled(None))), expect(true));
+        assert_eq!(approval(&challenge(decoupled(Some(true)))), expect(true));
+        assert_eq!(approval(&challenge(decoupled(Some(false)))), expect(false));
+    }
+
+    #[test]
+    fn typed_tan_carries_picture_or_flicker() {
+        let plain = approval(&challenge(TanKind::Typed { media: None }));
+        assert_eq!(
+            plain,
+            Approval::Tan { message: "Bitte freigeben".into(), picture: None, flicker: None, wrong: None }
+        );
+
+        let image = TanMedia::Image { mime_type: "image/png".to_owned(), data: vec![1, 2, 3] };
+        let Approval::Tan { picture: Some(picture), flicker: None, .. } =
+            approval(&challenge(TanKind::Typed { media: Some(image) }))
+        else {
+            panic!("expected a picture");
+        };
+        assert_eq!((picture.mime.as_str(), picture.data.as_slice()), ("image/png", [1, 2, 3].as_slice()));
+
+        let flicker = approval(&challenge(TanKind::Typed { media: Some(TanMedia::Flicker("0FA1".to_owned())) }));
+        assert!(matches!(flicker, Approval::Tan { flicker: Some(code), picture: None, .. } if code == "0FA1"));
+    }
+
+    #[test]
+    fn transport_failures_are_told_apart() {
+        assert_eq!(bank_error(FinTSError::Timeout), BankError::Unreachable);
+        assert_eq!(bank_error(FinTSError::transport(TransportKind::Connect, "")), BankError::Unreachable);
+        assert_eq!(bank_error(FinTSError::transport(TransportKind::Tls, "")), BankError::Certificate);
+        assert_eq!(bank_error(FinTSError::transport(TransportKind::Config, "")), BankError::Refused);
+        assert_eq!(bank_error(FinTSError::Http { status: 302, message: String::new() }), BankError::Unexpected);
+        assert_eq!(bank_error(FinTSError::DecoupledMaxPolls(3)), BankError::ApprovalTimeout);
+        assert!(BankError::Unreachable.retry_makes_sense());
+        assert!(!BankError::PinRejected.retry_makes_sense());
+        assert!(!BankError::NotRegistered.retry_makes_sense());
+    }
+
+    /// A bank that answers every message with these return codes, and the requests it saw.
+    fn refusing(codes: &[(&str, &str)]) -> (Box<dyn Bank>, Arc<std::sync::atomic::AtomicUsize>) {
+        let codes: Vec<String> = codes.iter().map(|(code, text)| format!("{code}::{text}")).collect();
+        let answer = message("0", 1, &[format!("HIRMG:2:2+{}'", codes.join("+"))]);
+        let (url, certificate, requests) = bank(Reply::Answer(answer));
+        let access = Access {
+            blz: "12345678".to_owned(),
+            login_name: "mustermann".to_owned(),
+            pin: Pin::new("geheim-4711"),
+            session: None,
+        };
+        let config = BankConfig::new("Musterbank", "12345678", "MUSTDEXXXXX", url.as_str());
+        let transport = Arc::new(trusting(&url, &certificate, Limits::default()));
+        (Box::new(FintsBank::new(&access, &ProductNumber::invented(), config, transport)), requests)
+    }
+
+    #[test]
+    fn unknown_registration_is_reported_as_such() {
+        let (mut bank, _) =
+            refusing(&[("9050", "Fehler"), ("9800", "Dialog abgebrochen"), ("9078", "Nicht registriert")]);
+        assert_eq!(bank.open().unwrap_err(), BankError::NotRegistered);
+        let (mut bank, _) = refusing(&[("9800", "Dialog abgebrochen"), ("9078", "Nicht registriert")]);
+        assert_eq!(bank.methods().unwrap_err(), BankError::NotRegistered);
+    }
+
+    #[test]
+    fn wrong_pin_is_one_attempt() {
+        let (mut bank, requests) = refusing(&[("9800", "Dialog abgebrochen"), ("9942", "PIN falsch")]);
+        assert_eq!(bank.open().unwrap_err(), BankError::PinRejected);
+        // One message with the PIN, and no second try.
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        bank.end();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn locked_access_is_told_apart_from_a_wrong_pin() {
+        let (mut bank, requests) = refusing(&[("9800", "Dialog abgebrochen"), ("9930", "Zugang gesperrt")]);
+        assert_eq!(bank.open().unwrap_err(), BankError::Locked);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn other_refusals_keep_the_banks_code_and_text() {
+        let (mut bank, _) = refusing(&[("9800", "Dialog abgebrochen"), ("9010", "Wartungsarbeiten")]);
+        let BankError::Bank { code, message } = bank.open().unwrap_err() else { panic!("expected the bank's refusal") };
+        assert!(code == "9010" || code == "9800", "{code}");
+        assert_ne!(message, "");
+    }
+
+    /// Keeps every log record of the test process: target and text.
+    struct Capture(std::sync::Mutex<Vec<(String, String)>>);
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            let entry = (record.target().to_owned(), record.args().to_string());
+            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(entry);
+        }
+
+        fn flush(&self) {}
+    }
+
+    static CAPTURE: Capture = Capture(std::sync::Mutex::new(Vec::new()));
+
+    #[test]
+    fn only_the_library_logs_what_the_bank_says() {
+        // Other tests may have installed nothing; a second install is refused and harmless.
+        let _ = log::set_logger(&CAPTURE);
+        log::set_max_level(log::LevelFilter::Trace);
+        let (mut bank, _) = refusing(&[("9800", "Dialog abgebrochen"), ("9942", "PIN falsch, Frau Mustermann")]);
+        assert_eq!(bank.open().unwrap_err(), BankError::PinRejected);
+
+        let records = CAPTURE.0.lock().unwrap().clone();
+        let (library, others): (Vec<_>, Vec<_>) =
+            records.into_iter().partition(|(target, _)| target.starts_with(crate::LIBRARY_LOG_TARGET));
+        // The library logs through `log` and repeats the bank's text: this is why the app drops
+        // its target. Should this fail after a library bump, the drop may no longer be needed.
+        assert!(library.iter().any(|(_, text)| text.contains("Frau Mustermann")), "{} records", library.len());
+        // Nothing else (our code, the HTTP client, TLS) logs the bank's text, the login or the PIN.
+        for (target, text) in &others {
+            for secret in ["Frau Mustermann", "mustermann", "geheim-4711", "0123456789ABCDEF012345678"] {
+                assert!(!text.contains(secret), "{target} logs {secret:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn approval_without_a_waiting_job_is_an_error() {
+        let (mut bank, requests) = refusing(&[("9800", "Dialog abgebrochen")]);
+        assert_eq!(bank.poll().unwrap_err(), BankError::NothingPending);
+        assert_eq!(bank.submit_tan("123456").unwrap_err(), BankError::NothingPending);
+        bank.cancel();
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+}
