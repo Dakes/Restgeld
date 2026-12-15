@@ -27,7 +27,11 @@ In a build without a compiled-in number the bank connections area SHALL say that
 - **THEN** the bank connections area explains the missing registration, offers no "Connect a bank", and file import works as before
 
 ### Requirement: Bank search
-To connect, the user SHALL pick the bank from a built-in directory by typing part of its name or its bank code (BLZ). The directory SHALL be a copy of the Deutsche Kreditwirtschaft's list of FinTS banks, compiled into the app, and the only source of server addresses: there SHALL be no way to type an address. Every dialog SHALL go to the directory's current address for the connection's bank code.
+To connect, the user SHALL pick the bank from a built-in directory, listed by name, which typing part of a name or a bank code (BLZ) narrows. The directory SHALL be a copy of the Deutsche Kreditwirtschaft's list of FinTS banks, compiled into the app, and the only source of server addresses: there SHALL be no way to type an address. Every dialog SHALL go to the directory's current address for the connection's bank code.
+
+#### Scenario: Before typing
+- **WHEN** the user opens the bank search and types nothing
+- **THEN** every bank of the directory is listed in alphabetical order of its name, and Enter picks none
 
 #### Scenario: Search by name
 - **WHEN** the user types "muster" into the bank search
@@ -44,6 +48,25 @@ To connect, the user SHALL pick the bank from a built-in directory by typing par
 #### Scenario: Bank left the directory
 - **WHEN** a new release's directory no longer holds the bank code of an existing connection, for example after a merger
 - **THEN** the connection card says that this bank is no longer listed and that the user should connect the bank it merged into, and nothing is sent anywhere
+
+### Requirement: Bank search matching
+The bank search SHALL list the banks whose name holds every typed word, in any order, ignoring case and umlauts, and the banks whose bank code holds typed digits anywhere, those starting with them first. Only when no bank fits as typed SHALL it list names that fit with typos, at most one in a word of 5 to 8 letters and two in a longer one, the fewest typos first. Digits SHALL never fit with typos.
+
+#### Scenario: Several words
+- **WHEN** the user types "tal beispiel"
+- **THEN** "Volksbank Beispieltal" is listed
+
+#### Scenario: Part of a bank code
+- **WHEN** the user types "4321"
+- **THEN** the bank with bank code 87654321 is listed
+
+#### Scenario: Typo
+- **WHEN** the user types "musterbnak" and no bank name holds it
+- **THEN** the banks named "Musterbank eG" are listed
+
+#### Scenario: Typed correctly
+- **WHEN** the user types "beispieltal", which one name holds and another is two typos away from
+- **THEN** only the name that holds it is listed
 
 ### Requirement: Login
 Connecting SHALL ask for the online banking login name and the PIN and SHALL check them with the bank before anything is saved. When the check fails, nothing SHALL be saved and the dialog SHALL stay open with the typed login name and the reason.

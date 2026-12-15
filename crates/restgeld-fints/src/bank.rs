@@ -21,6 +21,15 @@ impl Pin {
     pub(crate) fn expose(&self) -> &str {
         &self.0
     }
+
+    /// Whether this is `pin`: for the scripted bank of the app's tests and demo.
+    pub fn matches(&self, pin: &str) -> bool {
+        self.0 == pin
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 impl Drop for Pin {

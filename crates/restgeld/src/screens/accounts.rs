@@ -140,11 +140,24 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
                 segments,
             ))
         });
-        let last = ledger.last_import(id).map(|d| {
-            let day = d.get(..10).unwrap_or(d);
+        let last = ledger.last_import(id).map(|last| {
+            let day = last.at.get(..10).unwrap_or(&last.at);
             let shown = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
                 .map_or_else(|_| day.to_owned(), |date| format::date(date, lang));
-            t!("accounts.last_import", date = shown).to_string()
+            if last.from_bank {
+                t!("accounts.last_fetch", date = shown).to_string()
+            } else {
+                t!("accounts.last_import", date = shown).to_string()
+            }
+        });
+        // bank-sync: Statement format / Bank offers only MT940
+        let bank_only = ledger.bank_only.contains(&id).then(|| {
+            div()
+                .id(SharedString::from(format!("bank-only-{}", id.0)))
+                .debug_selector(move || format!("bank-only-{}", id.0))
+                .text_size(px(13.))
+                .text_color(t.ink2)
+                .child(t!("accounts.bank_only").to_string())
         });
         let deleting = app.confirm_delete == Some(id);
         let tx_count = ledger.transactions.iter().filter(|x| x.account_id == id).count();
@@ -170,6 +183,7 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
                 .child(div().text_size(px(13.)).text_color(t.ink3).child(acc.masked_identifier()))
                 .child(balance_block(&t, balance, Some(app.currency()), lang))
                 .children(last.map(|l| div().text_size(px(13.)).text_color(t.ink2).child(l)))
+                .children(bank_only)
                 .children(settle_choice)
                 .children(balance_form.map(|f| {
                     div()
@@ -273,6 +287,13 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
         } else {
             row.name.clone()
         };
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(div().min_w_0().truncate().child(title))
+            .when(row.fetched, |d| d.child(ui::tag(&t, t!("import.fetched").to_string(), Some(t.accent))));
         results = results.child(
             ui::card(&t)
                 .id(SharedString::from(format!("result-{i}")))
@@ -284,7 +305,8 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
                 .child(
                     div()
                         .flex_1()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .min_w_0()
+                        .child(title)
                         .child(div().text_size(px(13.)).text_color(t.ink2).child(row.accounts.join(", ")))
                         .children(
                             row.errors.iter().map(|e| div().text_size(px(13.)).text_color(t.neg).child(e.clone())),
@@ -302,22 +324,7 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
         );
     }
 
-    let fints = ui::card(&t)
-        .mt(px(18.))
-        .px(px(22.))
-        .py(px(18.))
-        .flex()
-        .items_center()
-        .gap(px(16.))
-        .opacity(0.75)
-        .child(ui::icon_el("bank", 30., t.ink2))
-        .child(
-            div()
-                .flex_1()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(t!("accounts.fints.title").to_string()))
-                .child(div().text_size(px(13.5)).text_color(t.ink2).child(t!("accounts.fints.body").to_string())),
-        )
-        .child(ui::tag(&t, t!("accounts.fints.soon").to_string(), None));
+    let banks = super::banks::section(app, cx).mt(px(22.));
 
     let none = ledger.accounts.is_empty() && ledger.foreign.is_empty();
     let lead = if none { t!("accounts.lead.empty") } else { t!("accounts.lead") };
@@ -328,7 +335,7 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
         .when(!none, |d| d.mt(px(4.)).child(cards))
         .child(drop)
         .child(results)
-        .child(fints)
+        .child(banks)
 }
 
 /// Name and kind of an account card, or the rename field while `renaming` holds it.

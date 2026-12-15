@@ -25,6 +25,9 @@ rust-i18n.workspace = true
 log.workspace = true
 env_logger.workspace = true
 chrono.workspace = true
+# Pictures of photoTAN and QR codes, enlarged by whole factors so they stay sharp; the same
+# version and formats GPUI already decodes with.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 
 [build-dependencies]
 embed-resource.workspace = true

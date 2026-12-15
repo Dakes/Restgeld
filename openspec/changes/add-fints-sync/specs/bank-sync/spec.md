@@ -19,6 +19,10 @@ Each connection card SHALL have "Fetch now", which reads the booked transactions
 - **WHEN** the user clicks "Fetch all" with two connections
 - **THEN** the second connection starts after the first has ended, whatever the first one's outcome
 
+#### Scenario: Another card while one runs
+- **WHEN** a fetch runs and the user clicks "Fetch now" on another connection
+- **THEN** that card says that it waits, and its fetch starts after the first one has ended
+
 ### Requirement: Statement format
 An account SHALL be fetched as CAMT when the bank offers CAMT for it, and as MT940 otherwise. The format of an account's first fetch SHALL stay its format for every later fetch, also when the bank later offers the other one. When the bank no longer offers an account's format, the fetch of that account SHALL fail and say so.
 

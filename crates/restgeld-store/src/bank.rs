@@ -3,7 +3,7 @@
 
 use rusqlite::{ErrorCode, OptionalExtension as _, params};
 
-use crate::{Store, StoreError};
+use crate::{FetchFormat, Store, StoreError};
 
 /// Row id of a bank connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -29,10 +29,20 @@ pub struct BankConnection {
 pub struct ConnectionAccount {
     pub identifier: String,
     pub product_name: Option<String>,
+    /// The format the bank offered for it in its last dialog, CAMT preferred; `None`: neither.
+    pub format: Option<FetchFormat>,
     /// The user wants it fetched.
     pub selected: bool,
     /// Local time of its last successful fetch.
     pub last_fetch_at: Option<String>,
+}
+
+/// An account as a bank reports it in a dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportedAccount {
+    pub identifier: String,
+    pub product_name: Option<String>,
+    pub format: Option<FetchFormat>,
 }
 
 fn is_unique_violation(error: &rusqlite::Error) -> bool {
@@ -151,18 +161,17 @@ impl Store {
     }
 
     /// Takes over the accounts the bank reports: new ones appear unticked, known ones keep
-    /// their tick and get the current product name. Accounts the bank no longer reports stay.
-    pub fn report_accounts(
-        &mut self,
-        id: ConnectionId,
-        reported: &[(String, Option<String>)],
-    ) -> Result<(), StoreError> {
+    /// their tick and get the current product name and format. Accounts the bank no longer
+    /// reports stay.
+    pub fn report_accounts(&mut self, id: ConnectionId, reported: &[ReportedAccount]) -> Result<(), StoreError> {
         let tx = self.conn_mut().transaction()?;
-        for (identifier, product_name) in reported {
+        for account in reported {
             tx.execute(
-                "INSERT INTO bank_connection_accounts (connection_id, identifier, product_name) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(connection_id, identifier) DO UPDATE SET product_name = excluded.product_name",
-                params![id.0, identifier, product_name],
+                "INSERT INTO bank_connection_accounts (connection_id, identifier, product_name, format)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(connection_id, identifier)
+                 DO UPDATE SET product_name = excluded.product_name, format = excluded.format",
+                params![id.0, account.identifier, account.product_name, account.format.map(FetchFormat::as_str)],
             )?;
         }
         tx.commit()?;
@@ -172,15 +181,17 @@ impl Store {
     /// The accounts of a connection, in the order the bank first reported them.
     pub fn connection_accounts(&self, id: ConnectionId) -> Result<Vec<ConnectionAccount>, StoreError> {
         let mut statement = self.conn().prepare(
-            "SELECT identifier, product_name, selected, last_fetch_at FROM bank_connection_accounts
+            "SELECT identifier, product_name, format, selected, last_fetch_at FROM bank_connection_accounts
              WHERE connection_id = ?1 ORDER BY rowid",
         )?;
         let rows = statement.query_map([id.0], |row| {
+            let format: Option<String> = row.get(2)?;
             Ok(ConnectionAccount {
                 identifier: row.get(0)?,
                 product_name: row.get(1)?,
-                selected: row.get(2)?,
-                last_fetch_at: row.get(3)?,
+                format: format.as_deref().and_then(FetchFormat::parse),
+                selected: row.get(3)?,
+                last_fetch_at: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -209,8 +220,8 @@ impl Store {
 mod tests {
     use restgeld_core::{AccountKind, Currency};
 
-    use super::ConnectionId;
-    use crate::{NewAccount, Passphrase, Store, StoreError};
+    use super::{ConnectionId, ReportedAccount};
+    use crate::{FetchFormat, NewAccount, Passphrase, Store, StoreError};
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
@@ -258,26 +269,32 @@ mod tests {
         assert_eq!(store.connections().unwrap().len(), 3);
     }
 
+    fn reported(identifier: &str, product_name: Option<&str>, format: Option<FetchFormat>) -> ReportedAccount {
+        ReportedAccount { identifier: identifier.to_owned(), product_name: product_name.map(str::to_owned), format }
+    }
+
     #[test]
     fn new_bank_account_appears_unticked() {
         let mut store = store();
         let id = store.add_connection("12345678", "Musterbank eG", "mustermann").unwrap();
-        let giro = ("DE00123456780000000001".to_owned(), Some("Girokonto".to_owned()));
+        let giro = reported("DE00123456780000000001", Some("Girokonto"), Some(FetchFormat::Camt));
         store.report_accounts(id, std::slice::from_ref(&giro)).unwrap();
         assert!(!store.connection_accounts(id).unwrap()[0].selected);
-        store.select_account(id, &giro.0, true).unwrap();
-        store.record_account_fetch(id, &giro.0, "2026-12-01T08:00:00").unwrap();
+        store.select_account(id, &giro.identifier, true).unwrap();
+        store.record_account_fetch(id, &giro.identifier, "2026-12-01T08:00:00").unwrap();
 
-        // Later the bank reports a second account and a new name for the first.
-        let renamed = (giro.0.clone(), Some("Girokonto Plus".to_owned()));
-        let savings = ("DE00123456780000000002".to_owned(), None);
+        // Later the bank reports a second account, and a new name and only MT940 for the first.
+        let renamed = reported(&giro.identifier, Some("Girokonto Plus"), Some(FetchFormat::Mt940));
+        let savings = reported("DE00123456780000000002", None, None);
         store.report_accounts(id, &[renamed, savings]).unwrap();
         let accounts = store.connection_accounts(id).unwrap();
         assert_eq!(accounts.len(), 2);
         assert_eq!(accounts[0].product_name.as_deref(), Some("Girokonto Plus"));
+        assert_eq!(accounts[0].format, Some(FetchFormat::Mt940));
         assert!(accounts[0].selected, "the tick survives");
         assert_eq!(accounts[0].last_fetch_at.as_deref(), Some("2026-12-01T08:00:00"));
         assert!(!accounts[1].selected, "a new account is not fetched until the user ticks it");
+        assert_eq!(accounts[1].format, None);
     }
 
     #[test]
@@ -285,7 +302,7 @@ mod tests {
         let mut store = store();
         let id = store.add_connection("12345678", "Musterbank eG", "mustermann").unwrap();
         let identifier = "DE00123456780000000001";
-        store.report_accounts(id, &[(identifier.to_owned(), None)]).unwrap();
+        store.report_accounts(id, &[reported(identifier, None, Some(FetchFormat::Camt))]).unwrap();
         let account = store
             .create_account(&NewAccount {
                 identifier: identifier.to_owned(),
@@ -377,7 +394,7 @@ mod tests {
     fn unreadable_session_is_discarded() {
         let mut store = store();
         let id = store.add_connection("12345678", "Musterbank eG", "mustermann").unwrap();
-        store.report_accounts(id, &[("DE00123456780000000001".to_owned(), None)]).unwrap();
+        store.report_accounts(id, &[reported("DE00123456780000000001", None, None)]).unwrap();
         store.set_session(id, Some("not json any more")).unwrap();
         // The app found it unreadable and drops it; the connection and its accounts stay.
         store.set_session(id, None).unwrap();

@@ -6,7 +6,9 @@ use std::{collections::VecDeque, path::PathBuf};
 use gpui::{AppContext as _, Context, Entity, SharedString};
 use restgeld_camt::{Inputs, Statement};
 use restgeld_core::{Account, AccountId, AccountKind, Balance, Currency, Transaction};
-use restgeld_store::{ImportBatch, NewAccount, SettlementCandidate, Store, StoreError};
+use restgeld_store::{
+    ConnectionId, FetchFormat, ImportBatch, LastImport, NewAccount, SettlementCandidate, Store, StoreError,
+};
 use rust_i18n::t;
 
 use crate::{
@@ -22,7 +24,9 @@ use crate::{
 pub struct Ledger {
     pub accounts: Vec<Account>,
     pub balances: Vec<(AccountId, Option<Balance>)>,
-    pub last_imports: Vec<(AccountId, Option<String>)>,
+    pub last_imports: Vec<(AccountId, Option<LastImport>)>,
+    /// Accounts first fetched as MT940: filled from the bank only.
+    pub bank_only: Vec<AccountId>,
     pub transactions: Vec<Transaction>,
     pub settlement_candidates: Vec<SettlementCandidate>,
     /// Accounts in another currency: shown on "Accounts" only.
@@ -48,6 +52,12 @@ impl Ledger {
             accounts.iter().map(|a| Ok((a.id, store.current_balance(a.id)?))).collect::<Result<_, StoreError>>()?;
         let last_imports =
             accounts.iter().map(|a| Ok((a.id, store.last_import(a.id)?))).collect::<Result<_, StoreError>>()?;
+        let mut bank_only = Vec::new();
+        for account in &accounts {
+            if store.fetched_as(account.id)? == Some(FetchFormat::Mt940) {
+                bank_only.push(account.id);
+            }
+        }
         let planned = if other.is_empty() { vec![] } else { store.planned_entries()? };
         let foreign = other
             .into_iter()
@@ -64,7 +74,7 @@ impl Ledger {
         transactions.retain(|t| counted(t.account_id));
         let mut settlement_candidates = store.settlement_candidates()?;
         settlement_candidates.retain(|c| counted(c.card_account));
-        Ok(Self { accounts, balances, last_imports, transactions, settlement_candidates, foreign })
+        Ok(Self { accounts, balances, last_imports, bank_only, transactions, settlement_candidates, foreign })
     }
 
     pub fn account(&self, id: AccountId) -> Option<&Account> {
@@ -75,12 +85,13 @@ impl Ledger {
         self.balances.iter().find(|(a, _)| *a == id).and_then(|(_, b)| *b)
     }
 
-    pub fn last_import(&self, id: AccountId) -> Option<&str> {
-        self.last_imports.iter().find(|(a, _)| *a == id).and_then(|(_, d)| d.as_deref())
+    pub fn last_import(&self, id: AccountId) -> Option<&LastImport> {
+        self.last_imports.iter().find(|(a, _)| *a == id).and_then(|(_, d)| d.as_ref())
     }
 }
 
-/// One line of the import result list: a loose XML file or a whole ZIP.
+/// One line of the import result list: a loose XML file, a whole ZIP, or one account fetched
+/// from a bank.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportResultRow {
     pub name: String,
@@ -92,6 +103,8 @@ pub struct ImportResultRow {
     pub pending_skipped: usize,
     pub skipped: usize,
     pub errors: Vec<String>,
+    /// Fetched from the bank named in `name` (bank-sync: Fetch result).
+    pub fetched: bool,
 }
 
 #[derive(Debug)]
@@ -101,6 +114,20 @@ struct Queued {
     archive_name: Option<String>,
     sha256: String,
     statement: Statement,
+    /// Fetched from a bank: stored as a fetch, in its format (bank-sync: Same import as files).
+    fetch: Option<FetchSource>,
+}
+
+/// One account of a fetch for the result list, by its place among the connection's accounts:
+/// what was fetched, or its label and why it failed.
+type FetchLine = (usize, Result<crate::banking::FetchedAccount, (String, String)>);
+
+#[derive(Clone, Debug)]
+struct FetchSource {
+    connection: ConnectionId,
+    format: FetchFormat,
+    /// The bank's name for the account, for the new-account dialog.
+    product_name: Option<String>,
 }
 
 /// What a run of stored statements gives back to the UI thread.
@@ -129,6 +156,7 @@ impl Stored {
 /// (`finish`) a card without settlement account gets the only checking account of its currency,
 /// transfers are linked and the ledger is read.
 fn store_run(store: &mut Store, run: Vec<(Account, Queued)>, finish: bool, currency: Currency) -> Stored {
+    let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
     let files = run
         .into_iter()
         .map(|(account, q)| {
@@ -141,9 +169,19 @@ fn store_run(store: &mut Store, run: Vec<(Account, Queued)>, finish: bool, curre
                 transactions: &q.statement.transactions,
                 pending_skipped: q.statement.skipped_pending,
             };
-            let result = store
-                .import_batch(account.id, &batch)
-                .map_err(|e| format!("{}: {}", q.file_name, errors::store_error(&e)));
+            let result = match &q.fetch {
+                None => store
+                    .import_batch(account.id, &batch)
+                    .map_err(|e| format!("{}: {}", q.file_name, errors::store_error(&e))),
+                // One account's whole fetch as one statement, in one database transaction.
+                Some(source) => store
+                    .import_fetch(account.id, source.format, &batch)
+                    .and_then(|counts| {
+                        store.record_account_fetch(source.connection, &q.statement.account_identifier, &now)?;
+                        Ok(counts)
+                    })
+                    .map_err(|e| errors::store_error(&e)),
+            };
             (q.row, account.name, result)
         })
         .collect();
@@ -206,15 +244,36 @@ pub struct ImportSession {
     pub transfers_linked: usize,
     pub running: bool,
     pub asking: Option<NewAccountDraft>,
+    /// The statements come from a fetch, not from files.
+    pub fetching: bool,
+    /// Fetched accounts that could not be stored, or failed before.
+    pub failed_accounts: usize,
 }
 
 impl ImportSession {
     fn row_for(&mut self, name: &str) -> usize {
-        if let Some(i) = self.rows.iter().position(|r| r.name == name) {
+        if let Some(i) = self.rows.iter().position(|r| r.name == name && !r.fetched) {
             return i;
         }
         self.rows.push(ImportResultRow { name: name.to_owned(), ..ImportResultRow::default() });
         self.rows.len() - 1
+    }
+
+    /// A row of its own for one fetched account.
+    fn fetch_row(&mut self, bank: &str, account: &str) -> usize {
+        self.rows.push(ImportResultRow {
+            name: bank.to_owned(),
+            accounts: vec![account.to_owned()],
+            fetched: true,
+            ..ImportResultRow::default()
+        });
+        self.rows.len() - 1
+    }
+
+    /// Checking accounts before cards, so a new card can pick its settlement account right
+    /// away. The sort is stable: the order stays otherwise.
+    fn sort_queue(&mut self) {
+        self.queue.make_contiguous().sort_by_key(|q| guess_kind(&q.statement.transactions) == AccountKind::CreditCard);
     }
 
     /// Queues the statements in the app's `currency`; one in another currency is reported and
@@ -250,14 +309,13 @@ impl ImportSession {
                             archive_name: doc.archive_name.clone(),
                             sha256: doc.sha256.clone(),
                             statement,
+                            fetch: None,
                         });
                     }
                 }
             }
         }
-        // Ask for checking accounts before cards, so a new card can pick its settlement
-        // account right away. The sort is stable: files keep their order otherwise.
-        self.queue.make_contiguous().sort_by_key(|q| guess_kind(&q.statement.transactions) == AccountKind::CreditCard);
+        self.sort_queue();
     }
 }
 
@@ -297,6 +355,8 @@ impl RestgeldApp {
                 Err(e) => self.report_store_error("cannot load data", &e),
             }
         }
+        // Which bank accounts can be fetched depends on the accounts and their imports.
+        self.reload_banks();
         self.after_data_change();
     }
 
@@ -320,6 +380,66 @@ impl RestgeldApp {
     pub fn import_inputs(&mut self, inputs: Inputs, cx: &mut Context<Self>) {
         self.import.running = true;
         self.import.fill(inputs, self.currency());
+        self.process_import_queue(cx);
+    }
+
+    /// Stores what a fetch got, one statement per account, through the same queue as files
+    /// (bank-sync: Same import as files, Fetch result). `failures` get a result line each.
+    pub(crate) fn import_fetched(
+        &mut self,
+        bank: &str,
+        fetched: Vec<crate::banking::FetchedAccount>,
+        failures: &[crate::banking::FailedAccount],
+        clear: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if clear {
+            self.import = ImportSession::default();
+        }
+        let currency = self.currency();
+        self.import.running = true;
+        self.import.fetching = true;
+        self.import.failed_accounts = failures.len();
+        // One line per account, in the order of the connection's accounts.
+        let mut lines: Vec<FetchLine> = failures
+            .iter()
+            .map(|(order, label, failure)| (*order, Err((label.clone(), errors::bank_failure(failure)))))
+            .chain(fetched.into_iter().map(|account| (account.order, Ok(account))))
+            .collect();
+        lines.sort_by_key(|(order, _)| *order);
+        for (_, line) in lines {
+            let account = match line {
+                Ok(account) => account,
+                Err((label, reason)) => {
+                    let row = self.import.fetch_row(bank, &label);
+                    self.import.rows[row].errors.push(reason);
+                    continue;
+                }
+            };
+            let row = self.import.fetch_row(bank, &account.label);
+            // As for files: nothing of another currency than the app's (currency: Import in the
+            // app's currency).
+            if let Some(other) = account.statement.currency.filter(|c| *c != currency) {
+                let text = t!("import.fetch_currency", currency = other.code(), setting = currency.code());
+                self.import.rows[row].errors.push(text.into_owned());
+                self.import.failed_accounts += 1;
+                continue;
+            }
+            self.import.queue.push_back(Queued {
+                row,
+                file_name: String::new(),
+                archive_name: None,
+                sha256: account.sha256,
+                statement: account.statement,
+                fetch: Some(FetchSource {
+                    connection: account.connection,
+                    format: account.format,
+                    product_name: account.product_name,
+                }),
+            });
+        }
+        self.import.sort_queue();
+        cx.notify();
         self.process_import_queue(cx);
     }
 
@@ -375,7 +495,15 @@ impl RestgeldApp {
                         let account_currency = q.statement.currency.unwrap_or(currency);
                         let accounts = store.accounts().unwrap_or_default();
                         let taken: Vec<String> = accounts.iter().map(|a| a.name.clone()).collect();
-                        let prefill = default_account_name(kind, &taken);
+                        // A fetched account has the bank's name for it, which a change of the kind
+                        // keeps; only the kind's own name follows the kind.
+                        let product = q.fetch.as_ref().and_then(|f| f.product_name.clone());
+                        let product = product
+                            .map(|name| name.trim().to_owned())
+                            .filter(|name| !name.is_empty() && !taken.contains(name));
+                        let default_name = default_account_name(kind, &taken);
+                        let prefill = product.clone().unwrap_or_else(|| default_name.clone());
+                        let default_name = if product.is_some() { String::new() } else { default_name };
                         // Read from the store, not the cached ledger: accounts created earlier in
                         // this import must be offered right away.
                         let checking: Vec<(AccountId, String)> = accounts
@@ -401,7 +529,7 @@ impl RestgeldApp {
                             name,
                             kind,
                             settlement,
-                            default_name: prefill,
+                            default_name,
                             taken,
                             checking,
                             more_unknown,
@@ -449,11 +577,19 @@ impl RestgeldApp {
                     row.new += c.new;
                     row.duplicate += c.duplicate;
                     row.pending_skipped += c.pending_skipped;
-                    if !row.accounts.contains(&account) {
+                    if row.fetched {
+                        // The account's name now, instead of the bank's.
+                        row.accounts = vec![account];
+                    } else if !row.accounts.contains(&account) {
                         row.accounts.push(account);
                     }
                 }
-                Err(message) => row.errors.push(message),
+                Err(message) => {
+                    if row.fetched {
+                        self.import.failed_accounts += 1;
+                    }
+                    row.errors.push(message);
+                }
             }
         }
         self.import.transfers_linked += stored.linked;
@@ -468,11 +604,18 @@ impl RestgeldApp {
         match stored.ledger {
             Some(ledger) => {
                 self.ledger = ledger;
+                self.reload_banks();
                 self.after_data_change();
             }
             None => self.reload_ledger(),
         }
         cx.notify();
+        // A fetch's import is done, or a fetch waited for a file import to end.
+        if std::mem::take(&mut self.import.fetching) {
+            self.fetch_stored(cx);
+        } else {
+            self.store_next_fetch(cx);
+        }
     }
 
     /// The new-account dialog was confirmed.
@@ -627,6 +770,12 @@ impl RestgeldApp {
 
     /// Result line text, e.g. "214 transactions, 12 new, 202 already present".
     pub fn result_summary(row: &ImportResultRow) -> SharedString {
+        if row.fetched && row.skipped > 0 {
+            return t!("import.fetch_skipped").to_string().into();
+        }
+        if row.fetched && !row.errors.is_empty() {
+            return SharedString::default();
+        }
         let mut parts = vec![t!("import.result", read = row.read, new = row.new, dup = row.duplicate).to_string()];
         if row.pending_skipped > 0 {
             parts.push(t!("import.pending", n = row.pending_skipped).to_string());

@@ -159,14 +159,7 @@ impl FintsBank {
     fn balanced(&mut self, step: jobs::Step<Option<AccountBalance>>) -> Result<Step, BankError> {
         match step {
             jobs::Step::Done(done) => {
-                let balance = match done.value {
-                    Some(balance) => Some(Balance {
-                        cents: balance.currency.to_minor(balance.amount).ok_or(BankError::Incomplete)?,
-                        currency: balance.currency.as_str().to_owned(),
-                        date: balance.date.and_then(naive),
-                    }),
-                    None => None,
-                };
+                let balance = done.value.as_ref().map(booked_balance).transpose()?;
                 let balance = settle_balance(&self.transport.take_answers(), balance)?;
                 Ok(Step::Done(Outcome::Balance(balance)))
             }
@@ -208,20 +201,39 @@ impl FintsBank {
     }
 }
 
+/// The approval methods the bank allows for the user, as the session knows them.
+fn allowed_methods(state: &SessionState) -> Vec<Method> {
+    let allowed = &state.allowed_security_functions;
+    let methods = state.tan_methods().into_iter().filter(|method| allowed.contains(&method.security_function));
+    methods
+        .map(|method| Method {
+            id: method.security_function.as_str().to_owned(),
+            name: method.name.trim().to_owned(),
+            app_approval: method.is_decoupled,
+        })
+        .collect()
+}
+
+/// The approval methods a stored bank session allows and the chosen one, without asking the bank;
+/// `None` when the session cannot be read.
+pub fn session_methods(session: &str) -> Option<(Vec<Method>, Option<String>)> {
+    let state = SessionState::from_json(session).ok()?;
+    let chosen = state.tan_method.as_ref().map(|function| function.as_str().to_owned());
+    Some((allowed_methods(&state), chosen))
+}
+
+/// The stored bank session with another approval method chosen; `None` when it cannot be read.
+pub fn session_with_method(session: &str, id: &str) -> Option<String> {
+    let state = SessionState::from_json(session).ok()?;
+    state.with_tan_method(&SecurityFunction::new(id)).to_json().ok()
+}
+
 impl Bank for FintsBank {
     fn methods(&mut self) -> Result<Vec<Method>, BankError> {
         self.transport.begin_job();
         let done = block_on(jobs::synchronise(&self.client, &self.credentials, &self.state)).map_err(bank_error)?;
         self.state = done.value;
-        let allowed = &self.state.allowed_security_functions;
-        let methods = self.state.tan_methods().into_iter().filter(|method| allowed.contains(&method.security_function));
-        Ok(methods
-            .map(|method| Method {
-                id: method.security_function.as_str().to_owned(),
-                name: method.name.trim().to_owned(),
-                app_approval: method.is_decoupled,
-            })
-            .collect())
+        Ok(allowed_methods(&self.state))
     }
 
     fn choose_method(&mut self, id: &str) {
@@ -306,6 +318,16 @@ fn settle_fetch(
         Format::Mt940 if sent.mt940_booked_lines != booked.len() => Err(BankError::Incomplete),
         Format::Mt940 => Ok(Fetched::Mt940 { booked: booked.iter().map(booking).collect::<Result<_, _>>()?, pending }),
     }
+}
+
+/// The bank's booked balance in cents; one that is no whole number of cents fails the account
+/// (design D9).
+fn booked_balance(balance: &AccountBalance) -> Result<Balance, BankError> {
+    Ok(Balance {
+        cents: balance.currency.to_minor(balance.amount).ok_or(BankError::Incomplete)?,
+        currency: balance.currency.as_str().to_owned(),
+        date: balance.date.and_then(naive),
+    })
 }
 
 /// The library reports a balance segment it cannot read like no balance at all.
@@ -722,5 +744,37 @@ mod tests {
         assert_eq!(bank.submit_tan("123456").unwrap_err(), BankError::NothingPending);
         bank.cancel();
         assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn balance_with_a_fraction_of_a_cent_is_refused() {
+        let balance = |amount: &str| fints_client::AccountBalance {
+            amount: amount.parse().unwrap(),
+            date: Some(Date::constant(2026, 12, 14)),
+            currency: Currency::new("EUR"),
+            credit_line: None,
+            available: None,
+            pending_amount: None,
+            pending_date: None,
+        };
+        let booked = super::booked_balance(&balance("1977.43")).unwrap();
+        assert_eq!((booked.cents, booked.date), (197_743, NaiveDate::from_ymd_opt(2026, 12, 14)));
+        assert_eq!(super::booked_balance(&balance("-0.5")).unwrap().cents, -50);
+        assert_eq!(super::booked_balance(&balance("1977.435")), Err(BankError::Incomplete));
+    }
+
+    #[test]
+    fn approval_method_is_changed_in_the_stored_session() {
+        let fresh = fints_client::SessionState::new(
+            &fints_client::Blz::new("12345678"),
+            &fints_client::UserId::new("mustermann"),
+        );
+        let session = fresh.to_json().unwrap();
+        // No bank parameters yet: no methods, none chosen.
+        assert_eq!(super::session_methods(&session), Some((vec![], None)));
+        let changed = super::session_with_method(&session, "921").unwrap();
+        assert_eq!(super::session_methods(&changed).unwrap().1.as_deref(), Some("921"));
+        assert_eq!(super::session_methods("not a session"), None);
+        assert_eq!(super::session_with_method("{}", "921"), None);
     }
 }

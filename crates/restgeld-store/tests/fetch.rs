@@ -122,6 +122,27 @@ fn format_is_fixed_at_first_fetch() {
     assert_eq!(store.fetched_as(account).unwrap(), Some(FetchFormat::Mt940));
 }
 
+// bank-sync: Fetch result (the account card says where its last import came from)
+#[test]
+fn last_import_tells_a_fetch_from_a_file() {
+    let (mut store, account) = store();
+    assert_eq!(store.last_import(account).unwrap(), None);
+    file(&mut store, account, &[tx(3, 1, -100, "A")]);
+    assert!(!store.last_import(account).unwrap().unwrap().from_bank);
+    fetch(&mut store, account, FetchFormat::Camt, &[tx(3, 2, -200, "B")]);
+    assert!(store.last_import(account).unwrap().unwrap().from_bank);
+    file(&mut store, account, &[tx(3, 3, -300, "C")]);
+    assert!(!store.last_import(account).unwrap().unwrap().from_bank, "the newest one counts");
+}
+
+#[test]
+fn digest_tells_parts_apart() {
+    let one = restgeld_store::digest([b"ab".as_slice(), b"c"]);
+    assert_eq!(one.len(), 64);
+    assert_ne!(one, restgeld_store::digest([b"a".as_slice(), b"bc"]));
+    assert_eq!(one, restgeld_store::digest([b"ab".as_slice(), b"c"]));
+}
+
 // bank-sync: Either fetch or files for MT940 accounts / File for an MT940 account.
 #[test]
 fn file_for_mt940_account_is_skipped_with_reason() {

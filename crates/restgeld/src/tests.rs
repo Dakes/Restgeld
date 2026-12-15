@@ -20,6 +20,8 @@ pub(crate) struct Fixture {
     /// The app's "today"; `None` follows the wall clock.
     pub(crate) today: Option<chrono::NaiveDate>,
     pub(crate) settings: Settings,
+    /// The banks; a scripted service without banks when `None`, so no test reaches the network.
+    pub(crate) banking: Option<std::sync::Arc<dyn crate::banking::BankService>>,
 }
 
 impl Fixture {
@@ -31,6 +33,7 @@ impl Fixture {
             _dir: dir,
             today: None,
             settings: settings(Language::De),
+            banking: None,
         }
     }
 
@@ -61,6 +64,10 @@ impl Fixture {
         let mut env =
             AppEnv::load(self.data_dir.clone(), SettingsFile::new(&self.settings_path), self.settings.clone()).unwrap();
         env.today = self.today;
+        env.banking = self
+            .banking
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::new(crate::banking::scripted::ScriptedService::new()));
         let window = cx.add_window(|window, cx| RestgeldApp::new(env, window, cx));
         let view = window.root(cx).unwrap();
         let vcx = VisualTestContext::from_window(window.into(), cx);
@@ -112,7 +119,7 @@ fn inputs(view: &Entity<RestgeldApp>, cx: &VisualTestContext) -> (Entity<TextInp
 // ------------------------------------------------------------------ shell
 
 /// Drags the scrollbar `name` from its top to its bottom; returns the scroll offset of `area`.
-fn drag_scrollbar(
+pub(crate) fn drag_scrollbar(
     view: &Entity<RestgeldApp>,
     cx: &mut VisualTestContext,
     name: &'static str,

@@ -13,11 +13,12 @@ mod adapter;
 mod bank;
 pub mod check;
 pub mod directory;
+pub mod flicker;
 mod product_number;
 mod transport;
 mod wire;
 
-pub use adapter::{Trace, connect, connect_traced};
+pub use adapter::{Trace, connect, connect_traced, session_methods, session_with_method};
 pub use bank::{
     Access, Approval, Balance, Bank, BankAccount, BankError, Ended, Fetched, Format, Method, Outcome, Period, Picture,
     Pin, Step, WrongTan,

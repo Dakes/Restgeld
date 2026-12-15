@@ -3,6 +3,7 @@
 pub mod analysis;
 pub mod app;
 pub mod assets;
+pub mod banking;
 pub mod demo;
 pub mod errors;
 pub mod format;
@@ -19,6 +20,8 @@ pub mod ui;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_banks;
 #[cfg(test)]
 mod tests_currency;
 #[cfg(test)]

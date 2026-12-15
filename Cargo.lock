@@ -5098,6 +5098,7 @@ dependencies = [
  "env_logger",
  "gpui",
  "gpui_platform",
+ "image",
  "log",
  "restgeld-camt",
  "restgeld-core",

@@ -64,6 +64,30 @@ impl FetchFormat {
 /// `imports.file_name` of a fetch starts with this, which no file name can: `fints://camt`.
 pub const FETCH_MARKER: &str = "fints://";
 
+/// The latest import of an account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastImport {
+    /// `YYYY-MM-DDTHH:MM:SS`, local time.
+    pub at: String,
+    /// A fetch from the bank, not an export file.
+    pub from_bank: bool,
+}
+
+/// The SHA-256 over the parts of a fetch in hexadecimal, for `imports.file_sha256`: each part is
+/// followed by a separator, so moving bytes between parts changes it.
+pub fn digest<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
+    let mut h = Sha256::new();
+    for part in parts {
+        h.update(part);
+        h.update([0x1e]);
+    }
+    h.finalize().iter().fold(String::with_capacity(64), |mut s, b| {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
 fn has_file_bookings(conn: &rusqlite::Connection, account: AccountId) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM imports WHERE account_id = ?1 AND file_name NOT LIKE ?2)",
@@ -385,13 +409,20 @@ impl Store {
         Ok(counts)
     }
 
-    /// When the latest import of an account ran (`YYYY-MM-DDTHH:MM:SS`, local time).
-    pub fn last_import(&self, account: AccountId) -> Result<Option<String>, StoreError> {
+    /// When the latest import of an account ran, and whether it was a fetch from the bank.
+    pub fn last_import(&self, account: AccountId) -> Result<Option<LastImport>, StoreError> {
         Ok(self
             .conn()
-            .query_row("SELECT max(imported_at) FROM imports WHERE account_id = ?1", [account.0], |r| r.get(0))
-            .optional()?
-            .flatten())
+            .query_row(
+                "SELECT imported_at, file_name FROM imports WHERE account_id = ?1
+                 ORDER BY imported_at DESC, id DESC LIMIT 1",
+                [account.0],
+                |r| {
+                    let file_name: String = r.get(1)?;
+                    Ok(LastImport { at: r.get(0)?, from_bank: file_name.starts_with(FETCH_MARKER) })
+                },
+            )
+            .optional()?)
     }
 
     // ------------------------------------------------------------------ balances

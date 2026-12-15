@@ -5,6 +5,21 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Bank connections over FinTS for banks in Germany: pick the bank from the list or search by
+  name or bank code (any part of either, small typos forgiven), log in, pick the accounts, then "Fetch now" (or "Fetch all") fetches new bookings without any
+  export. Approval in the banking app, typed TAN, photoTAN/QR pictures and the chipTAN flicker
+  code; several banks and several logins per bank. The first fetch takes everything the bank
+  keeps, later ones overlap by two weeks; nothing is stored twice, also not together with export
+  files. Accounts the bank offers only as MT940 are filled from the bank only.
+- The PIN can be remembered in an encrypted database; otherwise every fetch asks for it. A PIN
+  the bank rejects is forgotten and never retried. Optional fetch at start.
+- restgeld talks only to the bank's server from the official bank directory, only over HTTPS
+  with Mozilla's root certificates compiled in, and only reads. Builds from source without a
+  FinTS registration say so and keep file import.
+- `--demo` has an invented "Musterbank" to try every step without a bank.
+
 ## [0.1.0] - 2026-12-13
 
 The first release.

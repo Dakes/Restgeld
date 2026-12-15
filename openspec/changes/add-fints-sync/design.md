@@ -254,8 +254,14 @@ holder names, so it is bank data like the rest of the database and is never logg
 A bank can assign a new login name in an answer (return code 3072); the adapter then updates
 `login_name` to the one in the session, and the card shows the new one.
 
-Settings file: `fetch_at_start` (bool, default false) and the flicker width and speed, each with
-a default. No key is renamed.
+Migration `003_bank_account_formats.sql` adds `bank_connection_accounts.format` (`camt`,
+`mt940` or NULL for neither), the format the bank offered in its last dialog. The connection's
+card needs it to grey out an account that cannot be fetched without asking the bank; it is a
+migration of its own because `002` may already have run on a development database.
+
+Settings file: `fetch_at_start` (bool, default false) and the table `[flicker]` with `width`
+(logical pixels of the five bars, default 300) and `speed` (frames a second, default 16), each
+read leniently with its default. No key is renamed.
 
 ### D8 Fetch pipeline
 
@@ -275,6 +281,20 @@ from export files" means: has an `imports` row with another `file_name`.
 
 An unknown identifier opens the existing new-account dialog; the fetch of that account waits for
 it like a file does. For MT940 the dialog's name is prefilled from the bank's product name.
+
+As built (2026-12-15):
+
+- The dialog with the bank ends before anything is stored: all ticked accounts are fetched
+  first, then the session is kept, then the accounts go through the import queue one statement
+  each. A new-account question therefore never keeps a bank dialog open.
+- One fetch runs at a time across all connections. "Fetch now" on another card while one runs
+  queues it; "Fetch all" queues every listed connection. A queued connection without a
+  remembered PIN asks for it when its turn comes, a "Fetch now" click asks at once.
+- Connecting ends with the account list while the bank's dialog stays open; "Fetch now" there
+  goes on in the same dialog, so the bank does not ask for a second approval right after the
+  first. "Later" or closing the dialog ends it.
+- The result lines follow the order of the connection's accounts; a failed account gets a line
+  with its reason.
 
 ### D9 Balance
 
@@ -296,6 +316,13 @@ adapter maps this to our own `Approval` type; the UI has one dialog with four bo
   start sequence, low half-byte first, clock bit); the UI draws five bars and steps through the
   frames with the executor timer. This is functional motion and not bound to the motion
   constants. Implemented from the specification with its published examples as tests.
+  As built: the parsing and rendering rules (length fields, BCD or ASCII, Luhn and XOR digits)
+  follow hbci4java's `FlickerCode`, and its tests are ours, among them the specification's
+  example and the 64 frames its renderer paints for it. HHD 1.3 codes and the three-digit
+  lengths of some cooperative banks are read too.
+- Every exchange (open, poll, TAN, fetch, balance) is one background step; an app approval is
+  polled first after the bank's wait, then again after each wait it names, until the library
+  reports its poll limit as "not in time".
 
 The method is chosen once per connection (bank-connection: Approval method choice) with
 `synchronise`, which needs no approval, then stored in the session.
@@ -325,6 +352,13 @@ lifetime of a dialog and does not zeroize it; dialogs last seconds to minutes.
   and results in the existing headless GPUI tests.
 - `--demo` gets a "Musterbank" connection backed by the scripted bank with generated data, so
   every dialog can be seen and screenshots can be taken without a bank.
+  As built: the app reaches banks only through a `BankService` in `AppEnv`: `Fints` (the
+  directory and the network) in normal use, `ScriptedService` in tests and `--demo`. Tests
+  without their own service get a scripted one without banks, so no test can reach a bank. The
+  Musterbank answers the last 30 days of the demo checking account as CAMT generated from the
+  stored bookings plus three new ones (so a fetch shows "already present" as well), a savings
+  account as MT940, the card as not offered, and offers app approval, chipTAN optical and
+  photoTAN; a second invented bank answers 9078. The demo opens no network connection.
 - Live: only through the check tool (D13) and the maintainer's own use.
 
 ### D13 The check tool
@@ -348,8 +382,8 @@ The Python probe in `data/fints/` stays as it is until the tool replaces it.
 ### D14 The bank directory is the library's
 
 The directory is the one compiled into `fints-client` (`all_banks`, `bank_by_blz`): a copy of the
-Deutsche Kreditwirtschaft's list with bank code, BIC, name and PIN/TAN address. The app searches
-it by name and bank code, and D4 accepts no other address. With no address typed by hand there
+Deutsche Kreditwirtschaft's list with bank code, BIC, name and PIN/TAN address. The app lists
+it by name and narrows it by name or bank code, and D4 accepts no other address. With no address typed by hand there
 is no way to talk a user into sending a PIN to a foreign server.
 
 Compared on 2026-12-15 with the official list of 2026-10-12: the library's copy is of

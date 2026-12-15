@@ -14,6 +14,17 @@ pub const MOVE: Duration = Duration::from_millis(200);
 /// Data displays: chart draw-in, number count-up.
 pub const CHART: Duration = Duration::from_millis(450);
 
+/// How long the demo's invented bank takes per answer, so its steps can be followed on screen.
+pub const DEMO_BANK_ANSWER: Duration = Duration::from_millis(600);
+/// How long the demo's bank asks to wait between two polls of an approval in the app.
+pub const DEMO_APPROVAL_WAIT: Duration = Duration::from_secs(2);
+
+/// One frame of the flicker code at `per_second` frames a second. A TAN generator reads it, so it
+/// is functional motion outside the budgets below (add-fints-sync, design D10).
+pub fn flicker_frame(per_second: u32) -> Duration {
+    Duration::from_millis(1000 / u64::from(per_second.max(1)))
+}
+
 /// Budget for animations answering a user action (app-shell: Snappy motion).
 pub const ACTION_BUDGET: Duration = Duration::from_millis(250);
 /// One frame at 60 Hz: the most a redraw (e.g. while scrolling) may take.
@@ -40,9 +51,11 @@ mod tests {
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
+                // Test files set the wait times of the scripted bank, which are no animations.
+                let test_file = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tests"));
                 if path.is_dir() {
                     stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("motion.rs") {
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("motion.rs") && !test_file {
                     let text = std::fs::read_to_string(&path).unwrap();
                     if text.contains("Duration::from_millis") || text.contains("Duration::from_secs") {
                         offenders.push(path);

@@ -7,8 +7,10 @@ pub mod paths;
 pub mod planned;
 pub mod series;
 
-pub use bank::{BankConnection, ConnectionAccount, ConnectionId};
+pub use bank::{BankConnection, ConnectionAccount, ConnectionId, ReportedAccount};
 pub use db::{DbState, Passphrase, Store, StoreError, StoreOpener};
-pub use ledger::{FETCH_MARKER, FetchFormat, ImportBatch, ImportCounts, NewAccount, SettlementCandidate};
+pub use ledger::{
+    FETCH_MARKER, FetchFormat, ImportBatch, ImportCounts, LastImport, NewAccount, SettlementCandidate, digest,
+};
 pub use planned::PlannedRecord;
 pub use series::{MemberOverrides, SeriesDecision};

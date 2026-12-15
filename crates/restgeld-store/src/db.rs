@@ -87,6 +87,7 @@ pub enum DbState {
 const MIGRATIONS: &[(&str, &str)] = &[
     ("001_schema.sql", include_str!("migrations/001_schema.sql")),
     ("002_bank_connections.sql", include_str!("migrations/002_bank_connections.sql")),
+    ("003_bank_account_formats.sql", include_str!("migrations/003_bank_account_formats.sql")),
 ];
 
 fn migrations() -> Migrations<'static> {
@@ -414,6 +415,15 @@ mod tests {
         // Only the two formats are storable.
         assert!(conn.execute("UPDATE accounts SET fetched_as = 'csv' WHERE id = 1", []).is_err());
         conn.execute("UPDATE accounts SET fetched_as = 'mt940' WHERE id = 1", []).unwrap();
+        conn.execute_batch(
+            "INSERT INTO bank_connections (id, blz, bank_name, login_name) VALUES (1, '12345678', 'Musterbank', 'm');
+             INSERT INTO bank_connection_accounts (connection_id, identifier) VALUES (1, 'DE01');",
+        )
+        .unwrap();
+        let format: Option<String> =
+            conn.query_row("SELECT format FROM bank_connection_accounts", [], |r| r.get(0)).unwrap();
+        assert_eq!(format, None);
+        assert!(conn.execute("UPDATE bank_connection_accounts SET format = 'csv'", []).is_err());
     }
 
     /// A database of every released schema version upgrades to the current one.

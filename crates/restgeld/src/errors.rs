@@ -2,8 +2,11 @@
 //! parentheses only where it names the cause.
 
 use restgeld_camt::CamtError;
+use restgeld_fints::BankError;
 use restgeld_store::StoreError;
 use rust_i18n::t;
+
+use crate::banking::Failure;
 
 /// A database error as shown in forms and the import report.
 pub fn store_error(e: &StoreError) -> String {
@@ -45,6 +48,63 @@ pub fn unreadable_file(detail: &str) -> String {
     t!("error.file.unreadable", detail = detail).into_owned()
 }
 
+/// Why a connect or a fetch failed, in plain words, saying whether trying again makes sense
+/// (bank-sync: Failures in plain words). Only an unknown refusal shows the bank's own text.
+pub fn bank_failure(failure: &Failure) -> String {
+    match failure {
+        Failure::Bank(BankError::Bank { code, message }) if !message.is_empty() => {
+            t!("bank.error.bank", message = message.trim_end_matches('.'), code = code).into_owned()
+        }
+        Failure::Bank(BankError::ApprovalRejected { code, .. }) => {
+            t!("bank.error.approval_rejected", code = code).into_owned()
+        }
+        other => outcome(&other.key()).unwrap_or_default(),
+    }
+}
+
+/// [`bank_failure`] after a fetch; a rejected PIN that was remembered is gone now.
+pub fn bank_failure_after_fetch(failure: &Failure, pin_remembered: bool) -> String {
+    let text = bank_failure(failure);
+    if pin_remembered && *failure == Failure::Bank(BankError::PinRejected) {
+        format!("{text} {}", t!("bank.error.pin_forgotten"))
+    } else {
+        text
+    }
+}
+
+/// The text of a stored outcome key ([`Failure::key`], `cancelled`, `partial`); `None` for a
+/// success.
+pub fn outcome(key: &str) -> Option<String> {
+    if key.is_empty() {
+        return None;
+    }
+    if let Some(code) = key.strip_prefix("bank:") {
+        return Some(t!("bank.error.bank_code", code = code).into_owned());
+    }
+    let text = match key {
+        "cancelled" => t!("bank.outcome.cancelled"),
+        "partial" => t!("bank.outcome.partial"),
+        "no_registration" => t!("bank.error.no_registration"),
+        "unknown_bank" => t!("bank.error.unknown_bank"),
+        "not_registered" => t!("bank.error.not_registered"),
+        "pin_rejected" => t!("bank.error.pin_rejected"),
+        "locked" => t!("bank.error.locked"),
+        "approval_rejected" => t!("bank.error.approval_rejected", code = "–"),
+        "approval_timeout" => t!("bank.error.approval_timeout"),
+        "unreachable" => t!("bank.error.unreachable"),
+        "certificate" => t!("bank.error.certificate"),
+        "unexpected" => t!("bank.error.unexpected"),
+        "format_not_offered" => t!("bank.error.format_not_offered"),
+        "incomplete" => t!("bank.error.incomplete"),
+        "refused" => t!("bank.error.refused"),
+        "other_account" => t!("bank.error.other_account"),
+        "account_gone" => t!("bank.error.account_gone"),
+        "file_bookings" => t!("error.store.has_file_bookings"),
+        _ => t!("bank.error.internal"),
+    };
+    Some(text.into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,5 +127,50 @@ mod tests {
         assert_eq!(store_error(&StoreError::WrongPassphrase), "Wrong password");
         assert_eq!(unreadable_file("denied"), "Cannot read the file (denied).");
         Language::De.activate();
+    }
+
+    // bank-sync: Failures in plain words
+    #[test]
+    fn every_failure_kind_has_a_text_in_both_languages() {
+        let _lock = crate::i18n::locale_lock();
+        let failures = [
+            BankError::NoRegistration,
+            BankError::UnknownBank,
+            BankError::NotRegistered,
+            BankError::PinRejected,
+            BankError::Locked,
+            BankError::ApprovalRejected { code: "9942".into(), message: "TAN falsch".into() },
+            BankError::ApprovalTimeout,
+            BankError::Unreachable,
+            BankError::Certificate,
+            BankError::Unexpected,
+            BankError::FormatNotOffered,
+            BankError::Incomplete,
+            BankError::Refused,
+            BankError::Bank { code: "9010".into(), message: "Auftrag abgelehnt".into() },
+            BankError::NothingPending,
+            BankError::Internal,
+        ]
+        .into_iter()
+        .map(Failure::Bank)
+        .chain([Failure::OtherAccount, Failure::AccountGone, Failure::FileBookings]);
+        for failure in failures {
+            for language in [Language::De, Language::En] {
+                language.activate();
+                let text = bank_failure(&failure);
+                assert!(!text.is_empty() && !text.contains("bank.error"), "{failure:?} in {language:?}: {text}");
+                let stored = outcome(&failure.key()).unwrap();
+                assert!(!stored.contains("bank.error"), "{failure:?} in {language:?}: {stored}");
+            }
+        }
+        Language::De.activate();
+        // The bank's own text with its code for a refusal restgeld has no text for.
+        let refused = Failure::Bank(BankError::Bank { code: "9010".into(), message: "Auftrag abgelehnt.".into() });
+        assert_eq!(bank_failure(&refused), "Die Bank hat abgelehnt: „Auftrag abgelehnt“ (Code 9010).");
+        // Locked says that trying again does not help; unreachable that it may.
+        assert!(bank_failure(&Failure::Bank(BankError::Locked)).contains("entsperrt"));
+        assert!(bank_failure(&Failure::Bank(BankError::Unreachable)).contains("später"));
+        assert_eq!(outcome(""), None);
+        assert!(outcome("cancelled").unwrap().contains("abgebrochen"));
     }
 }
