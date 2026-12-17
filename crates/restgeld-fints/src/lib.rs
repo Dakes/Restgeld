@@ -14,6 +14,12 @@ mod bank;
 pub mod check;
 #[cfg(feature = "debug-log")]
 pub mod debug;
+
+#[cfg(all(feature = "debug-log", not(debug_assertions)))]
+compile_error!(
+    "the feature `debug-log` is for development builds only: a release build never carries the \
+     detailed error log (AGENTS.md, FinTS)"
+);
 pub mod directory;
 pub mod flicker;
 mod product_number;

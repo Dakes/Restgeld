@@ -15,11 +15,19 @@ The repository SHALL contain a flake whose default dev shell provides the Rust t
 - **THEN** the app window opens
 
 ### Requirement: Nix package
-The flake SHALL expose the app as `packages.default` and `apps.default`, so that `nix build` produces a runnable binary and `nix run` starts it.
+On x86_64 Linux the flake SHALL expose as `packages.default` and `apps.default` the official release binary named in the pinned file, fetched by its hash and made runnable on NixOS, so that `nix run` and an installation through the flake give the app with bank sync and without compiling. The flake SHALL NOT build the app from source; its dev shell stays the way to build it.
 
 #### Scenario: nix run
 - **WHEN** a NixOS user runs `nix run github:<owner>/restgeld`
 - **THEN** the app window opens
+
+#### Scenario: Bank sync on NixOS
+- **WHEN** a NixOS user installs `packages.default` from the flake after a release with bank sync was pinned
+- **THEN** nothing is compiled on their machine and "Accounts" offers "Connect a bank"
+
+#### Scenario: New release
+- **WHEN** a NixOS user updates their flake inputs after the release workflow pinned a new release
+- **THEN** Nix fetches the new release and installs it in place of the old one
 
 ### Requirement: Continuous integration
 Every push and pull request SHALL run on GitHub Actions: a format check, clippy with warnings as errors, and the test suite on Linux, plus a compile check of the workspace for Windows. Any failing step SHALL fail the run.
@@ -82,3 +90,52 @@ The project SHALL be licensed GPL-3.0-or-later, stated in a LICENSE file and in 
 #### Scenario: Notices shipped
 - **WHEN** a user opens the AppImage contents or unpacks the Windows zip
 - **THEN** the notices file with the Catppuccin MIT license text is present
+
+### Requirement: FinTS registration in release builds
+The release workflow SHALL pass the FinTS product registration number from the repository secret `FINTS_PRODUCT_ID` into the AppImage build and the Windows build. The number SHALL not be in the repository and SHALL not be readable as plain text in a built binary. A tag pushed while the secret is empty SHALL fail before anything is built.
+
+#### Scenario: Tagged release
+- **WHEN** the maintainer pushes tag 0.2.0 and the secret is set
+- **THEN** the AppImage and `restgeld.exe` of release 0.2.0 offer "Connect a bank", and searching either file for the number as text finds nothing
+
+#### Scenario: Tag without the secret
+- **WHEN** a tag is pushed in a repository whose secret `FINTS_PRODUCT_ID` is empty
+- **THEN** the workflow fails with a message naming the missing secret and no release is created
+
+#### Scenario: Test build without the secret
+- **WHEN** the release workflow is started by hand in a fork without the secret
+- **THEN** both files are built and run, and the app says that this build has no FinTS registration
+
+### Requirement: Builds without the registration
+Every build without the number (continuous integration, a contributor's `cargo build`) SHALL compile, pass the tests and run. A build SHALL take the number only at compile time: from the variable `RESTGELD_FINTS_PRODUCT_ID`, otherwise from the git-ignored file `data/fints/product-registration.txt` when it exists. A number that is set but malformed SHALL fail the build with a message that does not repeat it.
+
+#### Scenario: Contributor build
+- **WHEN** someone clones the repository and runs `cargo build -p restgeld`
+- **THEN** the build succeeds without any number
+
+#### Scenario: Maintainer build
+- **WHEN** the maintainer runs `cargo run -p restgeld` with the number in `data/fints/product-registration.txt`
+- **THEN** the app offers "Connect a bank" without further setup
+
+#### Scenario: Own registration
+- **WHEN** someone with an own registration builds with `RESTGELD_FINTS_PRODUCT_ID` set to it
+- **THEN** that build offers "Connect a bank"
+
+#### Scenario: Malformed number
+- **WHEN** `RESTGELD_FINTS_PRODUCT_ID` is set to a value with 30 characters
+- **THEN** the build fails saying that the FinTS product number must be 1 to 25 letters and digits, without printing the value
+
+### Requirement: Release binary pinned for Nix
+The repository SHALL hold, in one file, the version, download address and hash of the newest release's Linux binary. After publishing a release, the release workflow SHALL fetch that release's binary as published, write the three values, and commit that file alone to `main` and push it. The pin step SHALL refuse a release whose binary does not exist and a version older than the pinned one, and then change nothing.
+
+#### Scenario: After a release
+- **WHEN** the release workflow has published release 0.2.0
+- **THEN** one commit on `main` holds only the file, which names 0.2.0 with the hash of its Linux binary
+
+#### Scenario: Release not there yet
+- **WHEN** the pin step runs for 0.2.0 before its Linux binary is published
+- **THEN** it fails saying that release 0.2.0 has no Linux binary yet, and changes nothing
+
+#### Scenario: Older version
+- **WHEN** the file names 0.3.0 and the pin step runs for 0.2.0
+- **THEN** it fails saying that 0.2.0 is older than the pinned 0.3.0, and changes nothing

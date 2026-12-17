@@ -8,7 +8,7 @@ pub mod planned;
 pub mod series;
 
 pub use bank::{BankConnection, ConnectionAccount, ConnectionId, ReportedAccount};
-pub use db::{DbState, Passphrase, Store, StoreError, StoreOpener};
+pub use db::{DbState, Passphrase, Reverted, Store, StoreError, StoreOpener};
 pub use ledger::{
     FETCH_MARKER, FetchFormat, ImportBatch, ImportCounts, LastImport, NewAccount, SettlementCandidate, digest,
 };

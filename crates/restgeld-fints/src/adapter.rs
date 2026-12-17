@@ -12,7 +12,7 @@ use fints_client::{
     SessionState, TanMedia, Transaction, TransportKind, UserId,
     jiff::{Timestamp, civil::Date},
     jobs::{
-        self, AccountInfo, BankClient, Credentials, Dialog, JobKind, Opened, Range, Resume, Statement, Support,
+        self, AccountInfo, BankClient, Credentials, Dialog, JobKind, Opened, Phase, Range, Resume, Statement, Support,
         TanChallenge, TanKind,
     },
     return_code::Credentials as CredentialsProblem,
@@ -57,6 +57,8 @@ struct FintsBank {
     dialog: Option<Dialog>,
     accounts: Vec<AccountInfo>,
     waiting: Option<Waiting>,
+    /// The failure after which the library ended the dialog; every later job fails with it.
+    ended: Option<BankError>,
 }
 
 impl FintsBank {
@@ -70,11 +72,29 @@ impl FintsBank {
             .unwrap_or_else(|| SessionState::new(&Blz::new(access.blz.as_str()), &user));
         let client = BankClient::new(config, ProductId::new(number.expose())).with_transport(transport.clone());
         let credentials = Credentials::new(user, LibraryPin::new(access.pin.expose()));
-        Self { client, credentials, state, transport, dialog: None, accounts: Vec::new(), waiting: None }
+        Self { client, credentials, state, transport, dialog: None, accounts: Vec::new(), waiting: None, ended: None }
     }
 
     fn dialog(&mut self) -> Result<&mut Dialog, BankError> {
         self.dialog.as_mut().ok_or(BankError::Internal)
+    }
+
+    /// Fails a job in a dialog the library has ended with the failure that ended it, where the
+    /// library would only say that the dialog is over.
+    fn still_open(&self) -> Result<(), BankError> {
+        self.ended.clone().map_or(Ok(()), Err)
+    }
+
+    /// Keeps a failure after which the library ended the dialog (a transport failure, an answer
+    /// over the job's budget, the bank's 9800) for the jobs after it.
+    fn settled(&mut self, result: Result<Step, BankError>) -> Result<Step, BankError> {
+        if let Err(error) = &result
+            && self.ended.is_none()
+            && self.dialog.as_ref().is_some_and(|dialog| matches!(dialog.phase(), Phase::Ended))
+        {
+            self.ended = Some(error.clone());
+        }
+        result
     }
 
     fn account(&self, account: &BankAccount) -> Result<fints_client::Account, BankError> {
@@ -250,6 +270,7 @@ impl Bank for FintsBank {
     }
 
     fn fetch(&mut self, account: &BankAccount, format: Format, period: Period) -> Result<Step, BankError> {
+        self.still_open()?;
         let target = self.account(account)?;
         // Older than any bank keeps: the library moves the start to the bank's storage period.
         let from = period.from.and_then(civil).unwrap_or(Date::constant(2000, 1, 1));
@@ -260,23 +281,28 @@ impl Bank for FintsBank {
         };
         self.transport.begin_job();
         let step = block_on(jobs::transactions(self.dialog()?, &target, range, wanted));
-        self.fetch_step(step, format)
+        let result = self.fetch_step(step, format);
+        self.settled(result)
     }
 
     fn balance(&mut self, account: &BankAccount) -> Result<Step, BankError> {
+        self.still_open()?;
         let target = self.account(account)?;
         self.transport.begin_job();
         let transport = self.transport.clone();
-        let step = block_on(jobs::balance(self.dialog()?, &target)).map_err(|error| failed(&transport, error))?;
-        self.balanced(step)
+        let step = block_on(jobs::balance(self.dialog()?, &target)).map_err(|error| failed(&transport, error));
+        let result = step.and_then(|step| self.balanced(step));
+        self.settled(result)
     }
 
     fn poll(&mut self) -> Result<Step, BankError> {
-        self.resume(None)
+        let result = self.resume(None);
+        self.settled(result)
     }
 
     fn submit_tan(&mut self, tan: &str) -> Result<Step, BankError> {
-        self.resume(Some(tan))
+        let result = self.resume(Some(tan));
+        self.settled(result)
     }
 
     fn cancel(&mut self) {
@@ -295,6 +321,8 @@ impl Bank for FintsBank {
 
     fn end(mut self: Box<Self>) -> Ended {
         self.cancel();
+        // The end is a job of its own: the last job may have used up its budget.
+        self.transport.begin_job();
         let state = match self.dialog.take() {
             Some(dialog) => block_on(dialog.end()).unwrap_or(self.state),
             None => self.state,
@@ -434,9 +462,13 @@ fn approval(challenge: &TanChallenge) -> Approval {
     }
 }
 
-/// [`bank_error`], with the library's own text, masked, in the detailed error log.
+/// [`bank_error`], with the library's own text, masked, in the detailed error log. A job its
+/// budget stopped did not get the bank's whole answer (bank-sync: Complete or failed).
 fn failed(transport: &BankTransport, error: FinTSError) -> BankError {
     note_library_text(transport, &error);
+    if transport.over_budget() {
+        return BankError::Incomplete;
+    }
     bank_error(error)
 }
 
@@ -457,7 +489,7 @@ fn note_library_text(transport: &BankTransport, error: &FinTSError) {
         FinTSError::Transport { message, .. } | FinTSError::Http { message, .. } => message.as_str(),
         _ => return,
     };
-    transport.remark_masked(&format!("library error ({}): {text}", library_error_kind(error)));
+    transport.remark_masked(&format!("library error ({})", library_error_kind(error)), text);
 }
 
 #[cfg(not(feature = "debug-log"))]
@@ -549,7 +581,7 @@ mod tests {
     use super::{FintsBank, approval, bank_error, booking, settle_balance, settle_fetch};
     use crate::{
         ProductNumber,
-        bank::{Access, Approval, Balance, Bank, BankError, Fetched, Format, Pin},
+        bank::{Access, Approval, Balance, Bank, BankError, Fetched, Format, Outcome, Period, Pin, Step},
         check::message,
         transport::{
             Limits,
@@ -849,6 +881,144 @@ mod tests {
                 assert!(!text.contains(secret), "{target} logs {secret:?}");
             }
         }
+    }
+
+    /// A stored session of an invented bank: system ID, parameters with MT940 statements that need
+    /// no TAN and an approval in the app, and two accounts.
+    fn stored_session() -> String {
+        let state = fints_client::SessionState::new(
+            &fints_client::Blz::new("12345678"),
+            &fints_client::UserId::new("mustermann"),
+        )
+        .with_system_id(&fints_client::SystemId::new("SYS-0042"))
+        .with_tan_method(&fints_client::SecurityFunction::new("902"));
+        let mut json: serde_json::Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
+        json["bpd_version"] = 12.into();
+        json["bpd"] = "HIBPA:5:3:4+12+280:12345678+Musterbank+3+1+300'\
+            HITANS:6:7:4+1+1+1+J:N:0:902:2:TEST902:Decoupled:1.0:Muster-App:::Freigabe:0:N:1:N:0:0:N:N:00:0:N:0:0:0:0:N:J'\
+            HIPINS:7:1:4+1+1+0+5:20:6:Benutzerkennung:Kunden-ID:HKKAZ:N:HKSAL:N'\
+            HIKAZS:8:7:4+1+1+0+360:N:N'"
+            .into();
+        json["upd_version"] = 4.into();
+        json["upd"] = "HIUPA:9:4:4+mustermann+4+0'\
+            HIUPD:10:6:4+4711::280:12345678+DE00123456780000004711+mustermann++EUR+Erika Mustermann++Girokonto++HKKAZ:1'\
+            HIUPD:11:6:4+4712::280:12345678+DE00123456780000004712+mustermann++EUR+Erika Mustermann++Tagesgeld++HKKAZ:1'"
+            .into();
+        json["allowed_security_functions"] = serde_json::json!(["902"]);
+        json.to_string()
+    }
+
+    /// A bank behind [`stored_session`] that opens the dialog without an approval and answers a
+    /// statement request with the segments `page` makes of it and the number of requests before.
+    /// Also returns what the bank was asked, in order: `open`, `statements` or `end`.
+    fn statements_bank(
+        limits: Limits,
+        page: impl Fn(&[u8], usize) -> Vec<String> + Send + Sync + 'static,
+    ) -> (Box<dyn Bank>, Arc<std::sync::Mutex<Vec<&'static str>>>) {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&asked);
+        let script = move |request: &[u8], before: usize| {
+            let has = |name: &[u8]| request.windows(name.len()).any(|window| window == name);
+            let (kind, segments) = if has(b"HKIDN:") {
+                ("open", vec!["HIRMG:2:2+0010::Nachricht entgegengenommen'".to_owned()])
+            } else if has(b"HKKAZ:") {
+                ("statements", page(request, before))
+            } else if has(b"HKEND:") {
+                ("end", vec!["HIRMG:2:2+0100::Dialog beendet'".to_owned()])
+            } else {
+                ("other", vec!["HIRMG:2:2+9010::Unerwartet'".to_owned()])
+            };
+            log.lock().unwrap().push(kind);
+            message("DIALOG0001", u32::try_from(before).unwrap() + 1, &segments)
+        };
+        let (url, certificate, _) = bank(Reply::Script(Arc::new(script)));
+        let access = Access {
+            blz: "12345678".to_owned(),
+            login_name: "mustermann".to_owned(),
+            pin: Pin::new("geheim-4711"),
+            session: Some(stored_session()),
+        };
+        let config = BankConfig::new("Musterbank", "12345678", "MUSTDEXXXXX", url.as_str());
+        let transport = Arc::new(trusting(&url, &certificate, limits));
+        transport.trace();
+        (Box::new(FintsBank::new(&access, &ProductNumber::invented(), config, transport)), asked)
+    }
+
+    fn opened(bank: &mut dyn Bank) -> Vec<crate::BankAccount> {
+        match bank.open() {
+            Ok(Step::Done(Outcome::Opened(accounts))) => accounts,
+            other => panic!("expected the accounts, got {other:?}"),
+        }
+    }
+
+    fn period() -> Period {
+        Period { from: None, to: NaiveDate::from_ymd_opt(2026, 12, 15).unwrap() }
+    }
+
+    // bank-sync: Complete or failed / Answer without end
+    #[test]
+    fn answer_without_end_fails_as_incomplete() {
+        // Each page announces another with a new touchdown point, without end.
+        let endless = |_: &[u8], before: usize| {
+            vec![
+                "HIRMG:2:2+3060::Bitte beachten Sie die Hinweise'".to_owned(),
+                format!("HIRMS:3:2:3+3040::Es liegen weitere Informationen vor:T{before}'"),
+            ]
+        };
+        let by_messages = Limits { messages: 4, answer_bytes: 1024 * 1024 };
+        let by_bytes = Limits { messages: 500, answer_bytes: 600 };
+        for limits in [by_messages, by_bytes] {
+            let (mut bank, asked) = statements_bank(limits, endless);
+            let accounts = opened(bank.as_mut());
+            assert_eq!(accounts.len(), 2);
+            bank.trace();
+            assert_eq!(bank.fetch(&accounts[0], Format::Mt940, period()), Err(BankError::Incomplete), "{limits:?}");
+            let trace = bank.trace();
+            assert!(trace.iter().any(|line| line.starts_with("note: the bank's answer")), "{trace:#?}");
+            let pages = asked.lock().unwrap().len() - 1;
+            if limits.messages == 4 {
+                assert_eq!(pages, 4, "the fifth request is never sent");
+            }
+            // The library ends the dialog on the refusal and forgets it, so the other account
+            // fails for the same reason, and the end sends nothing.
+            assert_eq!(bank.fetch(&accounts[1], Format::Mt940, period()), Err(BankError::Incomplete));
+            assert_eq!(bank.balance(&accounts[1]), Err(BankError::Incomplete));
+            let ended = bank.end();
+            assert!(ended.session.is_some());
+            let asked = asked.lock().unwrap().clone();
+            assert_eq!(asked.len(), 1 + pages, "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn dialog_ends_after_a_job_that_used_up_its_budget() {
+        let mt940 = ":20:STARTUMS\r\n:25:12345678/4711\r\n:28C:1\r\n:60F:C261201EUR100,00\r\n\
+            :61:2612151215D85,00NDDTNONREF\r\n:86:105?00Lastschrift\r\n:62F:C261215EUR15,00\r\n-";
+        // Two pages: the first announces the second, which ends the answer.
+        let two_pages = move |request: &[u8], _: usize| {
+            if request.windows(6).any(|window| window == b"+MORE'") {
+                vec![
+                    "HIRMG:2:2+0010::Nachricht entgegengenommen'".to_owned(),
+                    format!("HIKAZ:3:7:3+@{}@{mt940}'", mt940.len()),
+                ]
+            } else {
+                vec![
+                    "HIRMG:2:2+3060::Bitte beachten Sie die Hinweise'".to_owned(),
+                    "HIRMS:3:2:3+3040::Es liegen weitere Informationen vor:MORE'".to_owned(),
+                ]
+            }
+        };
+        let (mut bank, asked) = statements_bank(Limits { messages: 2, answer_bytes: 1024 * 1024 }, two_pages);
+        let accounts = opened(bank.as_mut());
+        let Ok(Step::Done(Outcome::Fetched(Fetched::Mt940 { booked, .. }))) =
+            bank.fetch(&accounts[0], Format::Mt940, period())
+        else {
+            panic!("expected the booking");
+        };
+        assert_eq!(booked.len(), 1);
+        // The end is a job of its own: the budget the fetch used up does not hold it back.
+        bank.end();
+        assert_eq!(*asked.lock().unwrap(), ["open", "statements", "statements", "end"]);
     }
 
     #[test]

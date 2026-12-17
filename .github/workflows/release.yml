@@ -55,10 +55,12 @@ jobs:
             libxcursor-dev libxi-dev libxrandr-dev libssl-dev libzstd-dev libasound2-dev \
             file desktop-file-utils perl
       - run: rustup show active-toolchain || rustup toolchain install
-      - name: Build AppImage
-        # On the step, so the other actions of the job never see the number.
+      - name: Build restgeld
+        # On this step alone, so neither the other actions nor the packaging tools see the number.
         env:
           RESTGELD_FINTS_PRODUCT_ID: ${{ secrets.FINTS_PRODUCT_ID }}
+        run: cargo build --release --locked -p restgeld
+      - name: Build AppImage
         run: bash packaging/build-appimage.sh "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

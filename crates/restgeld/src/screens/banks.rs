@@ -1,6 +1,6 @@
 //! Bank connections on "Accounts" and their dialogs (bank-connection, bank-sync): one card per
 //! connection, "Connect a bank", the connect dialog, the approval dialog of a fetch, the PIN
-//! question, and the notice of a fetch at start that waits for an approval.
+//! question, and the notices of a fetch at start that waits for an approval or found new accounts.
 
 use chrono::{NaiveDate, NaiveDateTime};
 use gpui::{
@@ -218,7 +218,7 @@ fn remember_pin(
                     .justify_center()
                     .cursor_pointer()
                     .hover(|s| s.bg(t.control_bg()))
-                    .tooltip(move |_, cx| cx.new(|_| ui::TooltipText(tooltip.clone())).into())
+                    .tooltip(move |_, cx| cx.new(|_| ui::TooltipNote(tooltip.clone())).into())
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin_info(info, cx)))
                     .child(ui::icon_el("info", 16., t.ink2)),
             )
@@ -839,7 +839,7 @@ fn connect_body(app: &RestgeldApp, cx: &mut Context<RestgeldApp>) -> Div {
         }
         ConnectStep::Approval => {
             let bank = d.bank.as_ref().map_or_default(|b| b.name.clone());
-            let approval = d.approval.as_ref().map(|view| approval_body(app, Job::Connect, &bank, view, cx));
+            let approval = d.approval.as_ref().map(|view| approval_body(app, Job::Connect(d.serial), &bank, view, cx));
             div().flex().flex_col().gap(px(12.)).children(approval).child(div().flex().justify_end().child(ghost(
                 &t,
                 "connect-cancel".into(),
@@ -1307,28 +1307,55 @@ pub fn approval_notice(app: &RestgeldApp, cx: &mut Context<RestgeldApp>) -> Opti
     if !run.at_start || run.show_dialog || !matches!(run.phase, Phase::Approval | Phase::ChooseMethod) {
         return None;
     }
+    let text = t!("bank.notice.approve", bank = run.bank_name.clone()).to_string();
+    let parts = Notice {
+        id: "bank-approval-notice".to_owned(),
+        button: "bank-approve-notice".to_owned(),
+        label: t!("bank.notice.approve.button").to_string(),
+        enabled: true,
+        on_click: handler(cx, |this, _, cx| this.show_run_dialog(cx)),
+    };
+    Some(notice(app, text, parts))
+}
+
+/// Above every screen, per connection, while new accounts its fetch at start found wait to be
+/// added; "Add" waits while an import runs (bank-sync: Fetch at start).
+pub fn new_accounts_notices(app: &RestgeldApp, cx: &mut Context<RestgeldApp>) -> Vec<Div> {
+    let mut out = Vec::new();
+    for parked in &app.banks.parked {
+        let (id, n) = (parked.connection, parked.connection.0);
+        let text = t!("bank.notice.new_accounts", bank = parked.bank.clone()).to_string();
+        let parts = Notice {
+            id: format!("bank-new-accounts-notice-{n}"),
+            button: format!("bank-new-accounts-add-{n}"),
+            label: t!("bank.notice.new_accounts.button").to_string(),
+            enabled: !app.import.running,
+            on_click: handler(cx, move |this, _, cx| this.add_new_accounts(id, cx)),
+        };
+        out.push(notice(app, text, parts));
+    }
+    out
+}
+
+/// A notice above every screen with its button.
+struct Notice {
+    id: String,
+    button: String,
+    label: String,
+    enabled: bool,
+    on_click: ui::ClickHandler,
+}
+
+fn notice(app: &RestgeldApp, text: String, notice: Notice) -> Div {
     let t = app.theme;
-    Some(
-        ui::card(&t)
-            .debug_selector(|| "bank-approval-notice".into())
-            .mb(px(20.))
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .child(ui::icon_el("bank", 24., t.accent))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(14.))
-                    .child(t!("bank.notice.approve", bank = run.bank_name.clone()).to_string()),
-            )
-            .child(primary(
-                &t,
-                "bank-approve-notice".into(),
-                t!("bank.notice.approve.button").to_string(),
-                true,
-                handler(cx, |this, _, cx| this.show_run_dialog(cx)),
-            )),
-    )
+    let id = notice.id;
+    ui::card(&t)
+        .debug_selector(move || id.clone())
+        .mb(px(20.))
+        .flex()
+        .items_center()
+        .gap(px(16.))
+        .child(ui::icon_el("bank", 24., t.accent))
+        .child(div().flex_1().min_w_0().text_size(px(14.)).child(text))
+        .child(primary(&t, notice.button.into(), notice.label, notice.enabled, notice.on_click))
 }

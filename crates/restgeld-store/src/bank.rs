@@ -205,15 +205,41 @@ impl Store {
         )?;
         Ok(())
     }
+}
 
-    /// Notes the successful fetch of one account; the next fetch starts from there.
-    pub fn record_account_fetch(&self, id: ConnectionId, identifier: &str, at: &str) -> Result<(), StoreError> {
-        self.conn().execute(
-            "UPDATE bank_connection_accounts SET last_fetch_at = ?3 WHERE connection_id = ?1 AND identifier = ?2",
-            params![id.0, identifier, at],
-        )?;
-        Ok(())
+/// Notes the successful fetch of one account, in the transaction that stores its bookings
+/// ([`Store::import_fetch`]); the next fetch starts from there.
+pub(crate) fn note_account_fetch(
+    conn: &rusqlite::Connection,
+    id: ConnectionId,
+    identifier: &str,
+    at: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE bank_connection_accounts SET last_fetch_at = ?3 WHERE connection_id = ?1 AND identifier = ?2",
+        params![id.0, identifier, at],
+    )?;
+    Ok(())
+}
+
+/// Unticks a deleted account in every connection and forgets its fetches, in the transaction of
+/// [`Store::delete_account`]. `identifier` is the account's, without spaces, which is how the
+/// import finds an account for a connection's one.
+pub(crate) fn forget_account(conn: &rusqlite::Connection, identifier: &str) -> rusqlite::Result<()> {
+    let mut statement = conn.prepare("SELECT connection_id, identifier FROM bank_connection_accounts")?;
+    let listed = statement
+        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (connection, listed) in listed {
+        if listed.split_whitespace().collect::<String>() == identifier {
+            conn.execute(
+                "UPDATE bank_connection_accounts SET selected = 0, last_fetch_at = NULL
+                 WHERE connection_id = ?1 AND identifier = ?2",
+                params![connection, listed],
+            )?;
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -281,7 +307,7 @@ mod tests {
         store.report_accounts(id, std::slice::from_ref(&giro)).unwrap();
         assert!(!store.connection_accounts(id).unwrap()[0].selected);
         store.select_account(id, &giro.identifier, true).unwrap();
-        store.record_account_fetch(id, &giro.identifier, "2026-12-01T08:00:00").unwrap();
+        super::note_account_fetch(store.conn(), id, &giro.identifier, "2026-12-01T08:00:00").unwrap();
 
         // Later the bank reports a second account, and a new name and only MT940 for the first.
         let renamed = reported(&giro.identifier, Some("Girokonto Plus"), Some(FetchFormat::Mt940));

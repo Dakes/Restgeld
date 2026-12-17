@@ -54,6 +54,13 @@ specs, tests, and README and CHANGELOG when users see it.
 - Never edit a released migration (`RELEASED` in `crates/restgeld-store/src/db.rs` pins their
   hashes). A schema change is a new file in `crates/restgeld-store/src/migrations/` appended to
   `MIGRATIONS`; when it ships, its hash goes into `RELEASED`.
+- One migration per branch (merge request): a branch adds at most one migration file, and every
+  further schema change of that branch goes into the same file until it is merged. Only
+  development databases have run it by then. Before changing it, take them back with the code
+  that ran it: `cargo run -p restgeld-store --example revert_db -- <data-dir> <version before>`
+  (keeps a copy of the database next to it).
+- Every migration after `001` comes with a `<name>.down.sql` that undoes it exactly; the test
+  `every_migration_reverts_to_the_schema_before_it` checks that.
 - Renamed settings keys still read the old key.
 
 **UI text**

@@ -7,7 +7,9 @@ use chrono::NaiveDate;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use restgeld_core::{AccountKind, Currency, Money, TransactionData};
 use restgeld_fints::{BankAccount, BankError, Fetched, Format, Method, Picture};
-use restgeld_store::{ConnectionId, FetchFormat, ImportBatch, NewAccount, Passphrase, ReportedAccount, Store};
+use restgeld_store::{
+    ConnectionId, FetchFormat, ImportBatch, NewAccount, Passphrase, ReportedAccount, Store, ledger::AccountFetch,
+};
 
 use crate::{
     app::{Gate, RestgeldApp, Tab},
@@ -120,6 +122,19 @@ fn connect(store: &mut Store, accounts: &[ReportedAccount]) {
     store.report_accounts(id, accounts).unwrap();
     store.select_account(id, GIRO, true).unwrap();
     store.set_session(id, Some(&ScriptedService::session(BLZ, "921"))).unwrap();
+}
+
+/// Stores `transactions` as a fetch of the account by the first connection on 1 Dec 2026.
+fn fetched_before(
+    store: &mut Store,
+    account: restgeld_core::AccountId,
+    identifier: &str,
+    format: FetchFormat,
+    transactions: &[TransactionData],
+) {
+    let noted = AccountFetch { format, connection: ID, identifier, at: "2026-12-01T08:00:00" };
+    let batch = ImportBatch { file_name: "", transactions, ..ImportBatch::default() };
+    store.import_fetch(account, &noted, &batch).unwrap();
 }
 
 /// A plain database with the checking account and the bank connected.
@@ -403,6 +418,37 @@ fn remember_pin_disabled_without_encryption(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("remember-pin-explanation").is_some(), "the mark explains on click");
 }
 
+/// Hovers the element `mark` until its tooltip shows; returns the bounds of both.
+fn hover_tooltip(
+    cx: &mut VisualTestContext,
+    mark: &'static str,
+) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+    let at = cx.debug_bounds(mark).unwrap_or_else(|| panic!("{mark} not rendered"));
+    cx.simulate_mouse_move(at.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    (at, cx.debug_bounds("tooltip-note").expect("the tooltip shows"))
+}
+
+// bank-connection: Remember PIN / Unencrypted database (the explanation shows beside its mark)
+#[gpui::test]
+fn remember_pin_tooltip_shows_beside_its_mark(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let (_f, view, mut cx) = open(connected(|_| {}), &service(script()), cx);
+    for mark in ["bank-remember-1-info", "connect-remember-info"] {
+        if mark == "connect-remember-info" {
+            view.update(&mut cx, RestgeldApp::open_connect);
+            search(&view, &mut cx, BLZ);
+            click(&mut cx, "connect-result-12345678");
+        }
+        let (at, tip) = hover_tooltip(&mut cx, mark);
+        // Right of the mouse, as GPUI places a tooltip that fits there, not at the window's edge.
+        let offset = f32::from(tip.left() - at.center().x);
+        assert!((0. ..=2.).contains(&offset), "{mark}: tooltip at {tip:?}, mark at {at:?}");
+        assert!(tip.size.height > gpui::px(24.), "{mark}: the long text wraps: {tip:?}");
+    }
+}
+
 // bank-connection: Login / Bank unreachable
 #[gpui::test]
 fn connect_failure_saves_nothing(cx: &mut TestAppContext) {
@@ -481,6 +527,150 @@ fn app_approval_is_preselected(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("connect-method-0").is_some() && cx.debug_bounds("connect-method-1").is_some());
     click(&mut cx, "connect-method-ok");
     assert!(banks.calls().contains(&Call::Choose("921".into())));
+}
+
+/// Opens the connect dialog, picks the bank and types login name and PIN, without parking in
+/// between, so an answer still on its way arrives only afterwards.
+fn type_login(
+    view: &Entity<RestgeldApp>,
+    cx: &mut VisualTestContext,
+    banks: &ScriptedService,
+    blz: &str,
+    login: &str,
+    pin: &str,
+) {
+    use crate::banking::BankService as _;
+    let bank = banks.lookup(blz).unwrap();
+    view.update(cx, RestgeldApp::open_connect);
+    view.update(cx, |a, cx| a.choose_bank(bank, cx));
+    let (l, p) = view.read_with(cx, |a, _| {
+        let d = a.banks.connect.as_ref().unwrap();
+        (d.login.clone(), d.pin.clone())
+    });
+    l.update(cx, |i, cx| i.set_text(login, cx));
+    p.update(cx, |i, cx| i.set_text(pin, cx));
+    cx.run_until_parked();
+}
+
+fn dialog_state(view: &Entity<RestgeldApp>, cx: &VisualTestContext) -> (ConnectStep, bool, Option<String>) {
+    view.read_with(cx, |a, _| {
+        let d = a.banks.connect.as_ref().unwrap();
+        (d.step, d.busy, d.error.as_ref().map(ToString::to_string))
+    })
+}
+
+// bank-connection: Login (only the dialog that asked the bank takes its answer)
+#[gpui::test]
+fn a_closed_connect_does_not_answer_into_a_new_dialog(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let banks = other_bank();
+    let (_f, view, mut cx) = open(Fixture::with_plain_db(), &banks, cx);
+    type_login(&view, &mut cx, &banks, BLZ, "mustermann", "4711");
+    // Submitted, and closed before the bank has answered.
+    view.update(&mut cx, RestgeldApp::submit_login);
+    view.update(&mut cx, RestgeldApp::close_connect);
+    // A new dialog for the other bank with another login, not submitted, when the answer arrives.
+    type_login(&view, &mut cx, &banks, OTHER_BLZ, "musterfrau", "0815");
+    assert_eq!(dialog_state(&view, &cx), (ConnectStep::Login, false, None));
+    assert!(store_read(&view, &cx, |s| s.connections().unwrap()).is_empty(), "nothing was saved");
+    assert_eq!(count(&banks.calls(), |c| *c == Call::End), 1, "the first bank's answer was ended");
+    assert!(view.read_with(&cx, |a, _| a.error_log(crate::banking::LogSource::Connect).is_none()));
+    // The new dialog takes its own answer.
+    view.update(&mut cx, RestgeldApp::submit_login);
+    cx.run_until_parked();
+    let saved = store_read(&view, &cx, |s| s.connections().unwrap());
+    let saved: Vec<_> = saved.iter().map(|c| (c.blz.as_str(), c.login_name.as_str())).collect();
+    assert_eq!(saved, [(OTHER_BLZ, "musterfrau")]);
+    assert_eq!(dialog_state(&view, &cx).0, ConnectStep::Accounts);
+}
+
+// bank-connection: Login (a failure of a closed connect does not show in a new dialog)
+#[gpui::test]
+fn a_closed_connect_does_not_fail_a_new_dialog(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let banks = service(Script { methods_error: Some(BankError::Unreachable), ..script() }).bank(
+        OTHER_BLZ,
+        "Sparkasse Musterstadt",
+        script(),
+    );
+    let (_f, view, mut cx) = open(Fixture::with_plain_db(), &banks, cx);
+    type_login(&view, &mut cx, &banks, BLZ, "mustermann", "4711");
+    view.update(&mut cx, RestgeldApp::submit_login);
+    view.update(&mut cx, RestgeldApp::close_connect);
+    type_login(&view, &mut cx, &banks, OTHER_BLZ, "musterfrau", "0815");
+    assert_eq!(dialog_state(&view, &cx), (ConnectStep::Login, false, None));
+    assert!(view.read_with(&cx, |a, _| a.error_log(crate::banking::LogSource::Connect).is_none()));
+    let login = view.read_with(&cx, |a, cx| a.banks.connect.as_ref().unwrap().login.read(cx).text().to_owned());
+    assert_eq!(login, "musterfrau");
+}
+
+/// Types login name and PIN into the open connect dialog.
+fn fill_login(view: &Entity<RestgeldApp>, cx: &mut VisualTestContext, login: &str, pin: &str) {
+    let (l, p) = view.read_with(cx, |a, _| {
+        let d = a.banks.connect.as_ref().unwrap();
+        (d.login.clone(), d.pin.clone())
+    });
+    l.update(cx, |i, cx| i.set_text(login, cx));
+    p.update(cx, |i, cx| i.set_text(pin, cx));
+    cx.run_until_parked();
+}
+
+/// Search text, number of banks listed, login name and PIN of the connect dialog.
+fn wizard_fields(view: &Entity<RestgeldApp>, cx: &VisualTestContext) -> (String, usize, String, String) {
+    view.read_with(cx, |a, cx| {
+        let d = a.banks.connect.as_ref().unwrap();
+        let text = |input: &Entity<crate::text_input::TextInput>| input.read(cx).text().to_owned();
+        (text(&d.search), d.results.len(), text(&d.login), text(&d.pin))
+    })
+}
+
+// bank-connection: Login (a PIN goes only to the bank it was typed for); Bank search
+#[gpui::test]
+fn another_bank_gets_neither_login_nor_pin_of_the_first(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let (_f, view, mut cx) = open(Fixture::with_plain_db(), &other_bank(), cx);
+    view.update(&mut cx, RestgeldApp::open_connect);
+    search(&view, &mut cx, "musterbank");
+    click(&mut cx, "connect-result-12345678");
+    fill_login(&view, &mut cx, "mustermann", "4711");
+    // "Other bank" starts the search over.
+    click(&mut cx, "connect-change-bank");
+    assert_eq!(view.read_with(&cx, |a, _| a.banks.connect.as_ref().unwrap().step), ConnectStep::Bank);
+    assert_eq!(wizard_fields(&view, &cx), (String::new(), 2, "mustermann".into(), "4711".into()));
+    // The same bank again keeps what was typed for it.
+    click(&mut cx, "connect-result-12345678");
+    assert_eq!(wizard_fields(&view, &cx).2, "mustermann");
+    // Another bank gets an empty form.
+    click(&mut cx, "connect-change-bank");
+    click(&mut cx, "connect-result-87654321");
+    assert_eq!(wizard_fields(&view, &cx), (String::new(), 2, String::new(), String::new()));
+}
+
+// bank-sync: Error log / Copy after a failed connect (each failure offers its own log)
+#[gpui::test]
+fn a_new_connect_error_offers_its_own_log(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let not_ready = Script { open_error: Some(BankError::NotRegistered), ..script() };
+    let banks = service(script()).bank(OTHER_BLZ, "Sparkasse Musterstadt", not_ready);
+    let (_f, view, mut cx) = open(connected(|_| {}), &banks, cx);
+    let copied = |cx: &VisualTestContext| view.read_with(cx, |a, _| a.banks.copied);
+    type_login(&view, &mut cx, &banks, OTHER_BLZ, "musterfrau", "0815");
+    click(&mut cx, "connect-submit");
+    click(&mut cx, "connect-copy-log");
+    assert_eq!(copied(&cx), Some(crate::banking::LogSource::Connect));
+    // The same failure again: a new log, offered with the plain label.
+    click(&mut cx, "connect-submit");
+    assert!(cx.debug_bounds("connect-copy-log").is_some());
+    assert_eq!(copied(&cx), None);
+    click(&mut cx, "connect-copy-log");
+    // Another bank refuses before anything is sent: the first bank's log is not offered.
+    click(&mut cx, "connect-change-bank");
+    click(&mut cx, "connect-result-12345678");
+    fill_login(&view, &mut cx, "mustermann", "4711");
+    click(&mut cx, "connect-submit");
+    assert!(dialog_error(&view, &cx).contains("schon verbunden"), "{}", dialog_error(&view, &cx));
+    assert_eq!(copied(&cx), None);
+    assert!(cx.debug_bounds("connect-copy-log").is_none());
 }
 
 // bank-connection: Accounts of a connection / Pick accounts
@@ -839,6 +1029,39 @@ fn wrong_pin_deletes_remembered_pin_and_does_not_retry(cx: &mut TestAppContext) 
     assert!(view.read_with(&cx, |a, _| a.banks.pin_prompt.is_some()));
 }
 
+// bank-connection: PIN rejected (also when the bank rejects it while fetching an account)
+#[gpui::test]
+fn a_pin_rejected_while_fetching_an_account_is_forgotten(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let f = encrypted(|s| {
+        account(s, GIRO, "Girokonto");
+        connect(
+            s,
+            &[
+                reported(GIRO, "Girokonto", Some(FetchFormat::Camt)),
+                reported(SAVINGS, "Tagesgeld", Some(FetchFormat::Mt940)),
+            ],
+        );
+        s.select_account(ID, SAVINGS, true).unwrap();
+        s.set_pin(ID, "4711").unwrap();
+    });
+    let mut s = script();
+    s.accounts.push(savings(Err(BankError::PinRejected)));
+    let banks = service(s);
+    let (_f, view, mut cx) = open(f, &banks, cx);
+    unlock(&view, &mut cx);
+    view.update(&mut cx, |a, cx| a.fetch_now(ID, cx));
+    cx.run_until_parked();
+    assert!(view.read_with(&cx, |a, _| a.banks.run.is_none()));
+    assert_eq!(store_read(&view, &cx, |s| s.pin(ID).unwrap()), None, "the remembered PIN is gone");
+    assert_eq!(count(&banks.calls(), |c| matches!(c, Call::Fetch { .. })), 2, "no retry");
+    let failure = view.read_with(&cx, |a, _| a.banks.last_failure.get(&ID).cloned()).unwrap();
+    assert!(failure.contains("nicht angenommen") && failure.contains("gelöscht"), "{failure}");
+    // The account fetched before is stored.
+    let giro = store_read(&view, &cx, |s| s.account_by_identifier(GIRO).unwrap().unwrap().id);
+    assert_eq!(store_read(&view, &cx, |s| s.transactions(Some(giro)).unwrap().len()), 2);
+}
+
 // ---------------------------------------------------------------------------- fetching
 
 // add-fints-sync design D7: a login name the bank assigns anew is stored
@@ -949,15 +1172,10 @@ fn mt940_account_stays_mt940(cx: &mut TestAppContext) {
     let _lock = crate::i18n::locale_lock();
     let f = connected(|s| {
         let id = account(s, SAVINGS, "Tagesgeld");
-        let first = [booking(day(1), 500_000, "Erika Mustermann", "Einzahlung")];
-        s.import_fetch(
-            id,
-            FetchFormat::Mt940,
-            &ImportBatch { file_name: "", transactions: &first, ..ImportBatch::default() },
-        )
-        .unwrap();
         s.report_accounts(ID, &[reported(SAVINGS, "Tagesgeld", Some(FetchFormat::Camt))]).unwrap();
         s.select_account(ID, SAVINGS, true).unwrap();
+        let first = [booking(day(1), 500_000, "Erika Mustermann", "Einzahlung")];
+        fetched_before(s, id, SAVINGS, FetchFormat::Mt940, &first);
     });
     let mut s = script();
     s.accounts.push(ScriptedAccount {
@@ -985,13 +1203,7 @@ fn dropped_format_fails_the_account(cx: &mut TestAppContext) {
     let _lock = crate::i18n::locale_lock();
     let f = connected(|s| {
         let giro = s.account_by_identifier(GIRO).unwrap().unwrap().id;
-        let first = giro_bookings();
-        s.import_fetch(
-            giro,
-            FetchFormat::Camt,
-            &ImportBatch { file_name: "", transactions: &first, ..ImportBatch::default() },
-        )
-        .unwrap();
+        fetched_before(s, giro, GIRO, FetchFormat::Camt, &giro_bookings());
     });
     let mut s = script();
     s.accounts[0].account.format = Some(Format::Mt940);
@@ -1040,6 +1252,31 @@ fn fetched_account_goes_through_new_account_dialog(cx: &mut TestAppContext) {
     assert_eq!((balance.amount.cents(), balance.date), (520_000, day(14)));
     let row = rows(&view, &cx).into_iter().find(|r| r.accounts == ["Tagesgeld"]).unwrap();
     assert_eq!((row.new, row.pending_skipped), (2, 1));
+}
+
+/// The summary of the result line of the savings account.
+fn savings_line(view: &Entity<RestgeldApp>, cx: &VisualTestContext) -> String {
+    let row = rows(view, cx).into_iter().find(|r| r.accounts == ["Tagesgeld"]).expect("its line");
+    RestgeldApp::result_summary(&row).to_string()
+}
+
+// bank-sync: Fetch result (a new account's line waits for the new-account dialog)
+#[gpui::test]
+fn a_fetched_new_accounts_line_waits_for_the_dialog(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let mut s = script();
+    s.accounts.push(savings(Ok(Fetched::Mt940 { booked: savings_bookings(), pending: 0 })));
+    let (_f, view, mut cx) = open(two_accounts(), &service(s), cx);
+    fetch(&view, &mut cx);
+    assert!(view.read_with(&cx, |a, _| a.import.asking.is_some()));
+    assert_eq!(savings_line(&view, &cx), "Neue Konten warten");
+    click(&mut cx, "new-account-cancel");
+    assert_eq!(savings_line(&view, &cx), "Konto nicht angelegt, nichts übernommen");
+    // Fetched again and added: the real counts.
+    fetch(&view, &mut cx);
+    assert_eq!(savings_line(&view, &cx), "Neue Konten warten");
+    click(&mut cx, "new-account-ok");
+    assert_eq!(savings_line(&view, &cx), "2 Umsätze, 2 neu, 0 schon vorhanden");
 }
 
 // bank-sync: Same import as files (a document of another account is refused)
@@ -1188,6 +1425,93 @@ fn rows_new(view: &Entity<RestgeldApp>, cx: &VisualTestContext) -> Vec<usize> {
     rows(view, cx).iter().map(|r| r.new).collect()
 }
 
+/// The periods the fetches so far asked the bank for.
+fn fetch_periods(banks: &ScriptedService) -> Vec<restgeld_fints::Period> {
+    banks
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::Fetch { period, .. } => Some(period),
+            _ => None,
+        })
+        .collect()
+}
+
+// bank-sync: Fetch period / Later fetch (counted from the app's date, noted with the bookings)
+#[gpui::test]
+fn the_fetch_of_an_account_is_noted_on_the_apps_date(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let banks = service(script());
+    let (_f, view, mut cx) = open(connected(|_| {}), &banks, cx);
+    fetch(&view, &mut cx);
+    let at = store_read(&view, &cx, |s| s.connection_accounts(ID).unwrap()[0].last_fetch_at.clone()).unwrap();
+    assert!(at.starts_with("2026-12-15T"), "{at}");
+    fetch(&view, &mut cx);
+    assert_eq!(fetch_periods(&banks)[1].from, Some(day(1)), "14 days before the app's today");
+}
+
+// bank-sync: Either fetch or files for MT940 accounts / Start over from the bank
+#[gpui::test]
+fn deleting_an_account_starts_it_over_from_the_bank(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let banks = service(script());
+    let (_f, view, mut cx) = open(connected(|_| {}), &banks, cx);
+    fetch(&view, &mut cx);
+    let giro = store_read(&view, &cx, |s| s.account_by_identifier(GIRO).unwrap().unwrap().id);
+    view.update(&mut cx, |a, cx| a.delete_account(giro, cx));
+    cx.run_until_parked();
+    let listed = store_read(&view, &cx, |s| s.connection_accounts(ID).unwrap()).remove(0);
+    assert_eq!((listed.selected, listed.last_fetch_at), (false, None), "unticked, its fetches forgotten");
+    // Ticked again, the next fetch asks for everything the bank keeps and creates the account anew.
+    view.update(&mut cx, |a, cx| a.select_bank_account(ID, GIRO, true, cx));
+    fetch(&view, &mut cx);
+    let periods = fetch_periods(&banks);
+    assert_eq!(periods.len(), 2);
+    assert_eq!(periods[1].from, None, "a first fetch again");
+    click(&mut cx, "new-account-ok");
+    let giro = store_read(&view, &cx, |s| s.account_by_identifier(GIRO).unwrap()).expect("created anew");
+    assert_eq!(store_read(&view, &cx, |s| s.transactions(Some(giro.id)).unwrap().len()), 2);
+}
+
+// currency: Import in the app's currency (a fetch for an account of another currency fails)
+#[gpui::test]
+fn fetched_account_in_another_currency_counts_as_failed(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let f = Fixture::seeded(|s| {
+        s.create_account(&NewAccount {
+            identifier: GIRO.into(),
+            name: "Girokonto".into(),
+            kind: AccountKind::Checking,
+            settlement_account: None,
+            currency: Currency::from_code("USD").unwrap(),
+        })
+        .unwrap();
+        connect(s, &[reported(GIRO, "Girokonto", Some(FetchFormat::Camt))]);
+    });
+    let (_f, view, mut cx) = open(f, &service(script()), cx);
+    fetch(&view, &mut cx);
+    let row = rows(&view, &cx).remove(0);
+    let wanted = rust_i18n::t!(
+        "import.fetch_account_currency",
+        account = "Girokonto",
+        account_currency = "USD",
+        currency = "EUR"
+    );
+    assert_eq!(row.errors, [wanted.to_string()]);
+    assert!(!wanted.contains("%{") && !wanted.starts_with(':'), "{wanted}");
+    assert!(store_read(&view, &cx, |s| s.transactions(None).unwrap().is_empty()));
+    assert_eq!(
+        store_read(&view, &cx, |s| s.connections().unwrap()[0].last_fetch_outcome.clone()).as_deref(),
+        Some("partial")
+    );
+    assert!(cx.debug_bounds("bank-copy-log-1").is_some());
+    crate::i18n::Language::En.activate();
+    let english =
+        rust_i18n::t!("import.fetch_account_currency", account = "Giro", account_currency = "USD", currency = "EUR");
+    assert!(english.contains("USD") && english.contains("EUR") && !english.contains("%{"), "{english}");
+    crate::i18n::Language::De.activate();
+}
+
 // bank-sync: Fetch now / Fetch all
 #[gpui::test]
 fn fetch_all_runs_connections_in_turn(cx: &mut TestAppContext) {
@@ -1285,6 +1609,255 @@ fn approval_at_start_is_a_notice(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("approval-dialog").is_some());
     click(&mut cx, "approval-manual");
     assert!(view.read_with(&cx, |a, _| a.banks.run.is_none()));
+}
+
+/// An encrypted database with the checking account; the savings account is ticked but not in
+/// restgeld yet, the PIN is remembered and fetching at start is on.
+fn new_account_at_start() -> Fixture {
+    let mut f = encrypted(|s| {
+        account(s, GIRO, "Girokonto");
+        connect(
+            s,
+            &[
+                reported(GIRO, "Girokonto", Some(FetchFormat::Camt)),
+                reported(SAVINGS, "Tagesgeld", Some(FetchFormat::Mt940)),
+            ],
+        );
+        s.select_account(ID, SAVINGS, true).unwrap();
+        s.set_pin(ID, "4711").unwrap();
+    });
+    f.settings.fetch_at_start = true;
+    f
+}
+
+/// The bank of [`script`] with the savings account as MT940.
+fn with_savings() -> ScriptedService {
+    let mut s = script();
+    s.accounts.push(savings(Ok(Fetched::Mt940 { booked: savings_bookings(), pending: 0 })));
+    service(s)
+}
+
+const NEW_ACCOUNTS: &str = "bank-new-accounts-notice-1";
+
+// bank-sync: Fetch at start (never a dialog by itself: new accounts wait apart for a click on a
+// notice, and the import of the others ends as usual)
+#[gpui::test]
+fn fetch_at_start_parks_new_accounts_until_added(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let (_f, view, mut cx) = open(new_account_at_start(), &with_savings(), cx);
+    unlock(&view, &mut cx);
+    assert!(view.read_with(&cx, |a, _| a.import.asking.is_none()), "no dialog by itself");
+    assert!(cx.debug_bounds("new-account-ok").is_none());
+    assert!(cx.debug_bounds(NEW_ACCOUNTS).is_some());
+    let text = rust_i18n::t!("bank.notice.new_accounts", bank = "Musterbank eG");
+    assert_eq!(text, "Der Abruf beim Start hat neue Konten bei Musterbank eG gefunden.");
+    // The fetch and its import ended as usual; the known account's bookings show.
+    assert!(view.read_with(&cx, |a, _| a.banks.run.is_none() && !a.import.running && !a.database_in_use()));
+    assert_eq!(view.read_with(&cx, |a, _| a.ledger.transactions.len()), 2);
+    assert_eq!(store_read(&view, &cx, |s| s.connections().unwrap()[0].last_fetch_outcome.clone()).as_deref(), Some(""));
+    assert!(cx.debug_bounds("bank-failure-1").is_none());
+    let waiting = rows(&view, &cx).into_iter().find(|r| r.accounts == ["Tagesgeld"]).unwrap();
+    assert_eq!(RestgeldApp::result_summary(&waiting).to_string(), "Neue Konten warten");
+
+    // A file import runs meanwhile, and the notice stays.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("export.xml");
+    std::fs::write(&file, camt(GIRO, &[booking(day(14), -1_250, "Bäckerei Muster", "Brötchen")], None)).unwrap();
+    cx.executor().allow_parking();
+    view.update(&mut cx, |a, cx| a.import_paths(vec![file], cx));
+    cx.run_until_parked();
+    assert!(view.read_with(&cx, |a, _| !a.import.running));
+    assert_eq!(view.read_with(&cx, |a, _| a.ledger.transactions.len()), 3);
+    // The notice stands above every screen.
+    view.update(&mut cx, |a, cx| a.select(Tab::Overview, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(NEW_ACCOUNTS).is_some());
+
+    click(&mut cx, "bank-new-accounts-add-1");
+    let name = view.read_with(&cx, |a, cx| a.import.asking.as_ref().map(|d| d.name.read(cx).text().to_owned()));
+    assert_eq!(name.as_deref(), Some("Tagesgeld"), "the click opens the new-account dialog");
+    assert!(cx.debug_bounds(NEW_ACCOUNTS).is_none());
+    click(&mut cx, "new-account-ok");
+    let savings = store_read(&view, &cx, |s| s.account_by_identifier(SAVINGS).unwrap()).expect("created");
+    assert_eq!(store_read(&view, &cx, |s| s.transactions(Some(savings.id)).unwrap().len()), 2);
+    assert!(view.read_with(&cx, |a, _| !a.import.running && a.banks.parked.is_empty()));
+    let row = rows(&view, &cx).into_iter().find(|r| r.accounts == ["Tagesgeld"]).unwrap();
+    assert_eq!((row.new, row.waiting), (2, None));
+    // Noted with the time of the fetch at start: the next fetch counts from it.
+    let listed = store_read(&view, &cx, |s| s.connection_accounts(ID).unwrap()).remove(1);
+    assert!(listed.last_fetch_at.is_some_and(|at| at.starts_with("2026-12-15T")));
+
+    crate::i18n::Language::En.activate();
+    assert_eq!(
+        rust_i18n::t!("bank.notice.new_accounts", bank = "Musterbank eG"),
+        "The fetch at start found new accounts at Musterbank eG."
+    );
+    assert_eq!(rust_i18n::t!("bank.notice.new_accounts.button"), "Add");
+    assert_eq!(RestgeldApp::result_summary(&waiting).to_string(), "New accounts waiting");
+    crate::i18n::Language::De.activate();
+    assert_eq!(rust_i18n::t!("bank.notice.new_accounts.button"), "Hinzufügen");
+}
+
+// bank-sync: Fetch at start (the connection's next fetch brings parked new accounts again)
+#[gpui::test]
+fn the_next_fetch_drops_parked_new_accounts(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let banks = with_savings();
+    let (_f, view, mut cx) = open(new_account_at_start(), &banks, cx);
+    unlock(&view, &mut cx);
+    assert!(cx.debug_bounds(NEW_ACCOUNTS).is_some());
+    view.update(&mut cx, |a, cx| a.fetch_now(ID, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(NEW_ACCOUNTS).is_none());
+    assert!(view.read_with(&cx, |a, _| a.banks.parked.is_empty()));
+    // Not at start, the fetch asks for the account it brought again, as a first fetch of it.
+    let asked: Vec<_> = banks
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::Fetch { identifier, period, .. } if identifier == SAVINGS => Some(period.from),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [None, None]);
+    let name = view.read_with(&cx, |a, cx| a.import.asking.as_ref().map(|d| d.name.read(cx).text().to_owned()));
+    assert_eq!(name.as_deref(), Some("Tagesgeld"));
+    click(&mut cx, "new-account-ok");
+    let savings = store_read(&view, &cx, |s| s.account_by_identifier(SAVINGS).unwrap()).expect("created");
+    assert_eq!(store_read(&view, &cx, |s| s.transactions(Some(savings.id)).unwrap().len()), 2);
+}
+
+// bank-sync: Fetch at start ("Add" waits while an import runs)
+#[gpui::test]
+fn adding_parked_accounts_waits_for_a_running_import(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let (_f, view, mut cx) = open(new_account_at_start(), &with_savings(), cx);
+    unlock(&view, &mut cx);
+    // A file of an account restgeld does not know: its import waits for the new-account answer.
+    let mut inputs = restgeld_camt::Inputs::default();
+    let other = "DE00123456780000000003";
+    restgeld_camt::add_bytes(&mut inputs, "export.xml".into(), &camt(other, &giro_bookings(), None));
+    view.update(&mut cx, |a, cx| a.import_inputs(inputs, cx));
+    cx.run_until_parked();
+    assert!(view.read_with(&cx, |a, _| a.import.running));
+    view.update(&mut cx, |a, cx| a.add_new_accounts(ID, cx));
+    assert!(view.read_with(&cx, |a, _| a.banks.parked.len() == 1), "kept for later");
+    click(&mut cx, "new-account-cancel");
+    click(&mut cx, "bank-new-accounts-add-1");
+    let name = view.read_with(&cx, |a, cx| a.import.asking.as_ref().map(|d| d.name.read(cx).text().to_owned()));
+    assert_eq!(name.as_deref(), Some("Tagesgeld"));
+}
+
+/// The note under the buttons of Settings, Security while they are disabled.
+fn security_busy(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("sec-busy").is_some()
+}
+
+/// Opens the form to encrypt or change the password, types the password twice and submits.
+fn submit_password_form(view: &Entity<RestgeldApp>, cx: &mut VisualTestContext, form: crate::app::SecurityForm) {
+    view.update(cx, |a, cx| a.open_security_form(form, cx));
+    let (pw1, pw2) = view.read_with(cx, |a, _| (a.pw1.clone(), a.pw2.clone()));
+    pw1.update(cx, |i, cx| i.set_text("anderes-geheim", cx));
+    pw2.update(cx, |i, cx| i.set_text("anderes-geheim", cx));
+    view.update(cx, RestgeldApp::submit_security_form);
+    cx.run_until_parked();
+}
+
+// bank-sync: Progress and cancel (the database stays as it is while a fetch runs; Settings,
+// Security says why its buttons wait)
+#[gpui::test]
+fn encryption_waits_while_a_fetch_runs(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let manual = ApprovalScript::App { message: String::new(), automatic: false, wait: Duration::ZERO, polls: 1 };
+    let mut f = remembered(false);
+    f.settings.fetch_at_start = true;
+    let (_f, view, mut cx) = open(f, &service(approving(manual)), cx);
+    unlock(&view, &mut cx);
+    // The fetch at start waits for its approval, without a dialog over the window.
+    assert!(view.read_with(&cx, |a, _| a.banks.run.is_some()));
+    view.update(&mut cx, |a, cx| a.select(Tab::Settings, cx));
+    cx.run_until_parked();
+    assert!(security_busy(&mut cx));
+    let note = rust_i18n::t!("security.busy");
+    assert_eq!(note, "Während ein Abruf oder Import läuft, lässt sich die Verschlüsselung nicht ändern.");
+    click(&mut cx, "sec-change");
+    assert_eq!(view.read_with(&cx, |a, _| a.security_form), crate::app::SecurityForm::None, "disabled");
+    // Refused also without the button.
+    submit_password_form(&view, &mut cx, crate::app::SecurityForm::ChangePassword);
+    assert_eq!(view.read_with(&cx, |a, _| a.gate().clone()), Gate::Ready);
+    assert!(view.read_with(&cx, |a, _| a.store.is_some() && a.banks.run.is_some()));
+    assert!(cx.debug_bounds("sec-save").is_some() && cx.debug_bounds("sec-notice").is_none());
+    // Once the fetch has ended, the form works again.
+    click(&mut cx, "bank-approve-notice");
+    click(&mut cx, "approval-manual");
+    assert!(view.read_with(&cx, |a, _| a.banks.run.is_none()));
+    assert!(!security_busy(&mut cx));
+    click(&mut cx, "sec-save");
+    assert!(cx.debug_bounds("sec-notice").is_some(), "the password was changed");
+    crate::i18n::Language::En.activate();
+    assert_eq!(rust_i18n::t!("security.busy"), "Encryption can't be changed while a fetch or import is running.");
+    crate::i18n::Language::De.activate();
+}
+
+// bank-sync: Progress and cancel (encrypting is refused while a fetch is on its way)
+#[gpui::test(iterations = 10)]
+fn encrypting_while_a_fetch_is_on_its_way_is_refused(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let (_f, view, mut cx) = open(connected(|_| {}), &service(script()), cx);
+    view.update(&mut cx, |a, cx| a.fetch_now(ID, cx));
+    let input = view.read_with(&cx, |a, _| a.banks.pin_prompt.as_ref().map(|p| p.input.clone())).unwrap();
+    input.update(&mut cx, |i, cx| i.set_text("4711", cx));
+    view.update(&mut cx, RestgeldApp::submit_pin);
+    submit_password_form(&view, &mut cx, crate::app::SecurityForm::Encrypt);
+    assert!(view.read_with(&cx, |a, _| a.banks.run.is_none() && !a.import.running), "the fetch ended");
+    assert!(!store_read(&view, &cx, Store::is_encrypted), "refused");
+    assert_eq!(store_read(&view, &cx, |s| s.transactions(None).unwrap().len()), 2);
+}
+
+// bank-sync: Same import as files (the database stays as it is while an import runs)
+#[gpui::test]
+fn encryption_waits_while_an_import_runs(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let (_f, view, mut cx) = open(Fixture::with_plain_db(), &service(script()), cx);
+    let mut inputs = restgeld_camt::Inputs::default();
+    restgeld_camt::add_bytes(&mut inputs, "export.xml".into(), &camt(GIRO, &giro_bookings(), None));
+    view.update(&mut cx, |a, cx| a.import_inputs(inputs, cx));
+    cx.run_until_parked();
+    // The import waits for the new-account answer.
+    assert!(view.read_with(&cx, |a, _| a.import.asking.is_some() && a.import.running));
+    view.update(&mut cx, |a, cx| a.select(Tab::Settings, cx));
+    cx.run_until_parked();
+    assert!(security_busy(&mut cx));
+    submit_password_form(&view, &mut cx, crate::app::SecurityForm::Encrypt);
+    assert!(!store_read(&view, &cx, Store::is_encrypted), "refused");
+    click(&mut cx, "new-account-ok");
+    assert!(!security_busy(&mut cx));
+    submit_password_form(&view, &mut cx, crate::app::SecurityForm::Encrypt);
+    assert!(store_read(&view, &cx, Store::is_encrypted));
+    assert_eq!(store_read(&view, &cx, |s| s.transactions(None).unwrap().len()), 2);
+}
+
+// bank-sync: Fetch at start (the setting needs a remembered PIN as the switch does)
+#[gpui::test]
+fn fetch_at_start_turns_off_with_the_last_remembered_pin(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let mut f = remembered(false);
+    f.settings.fetch_at_start = true;
+    let (f, view, mut cx) = open(f, &service(script()), cx);
+    unlock(&view, &mut cx);
+    assert!(view.read_with(&cx, |a, _| a.banks.run.is_none()), "the fetch at start is done");
+    click(&mut cx, "bank-remember-1");
+    assert_eq!(store_read(&view, &cx, |s| s.pin(ID).unwrap()), None);
+    assert!(!view.read_with(&cx, |a, _| a.settings.fetch_at_start), "off with the last remembered PIN");
+    assert!(!crate::settings::SettingsFile::new(&f.settings_path).load().fetch_at_start, "saved");
+    // Remembering a PIN again does not turn it on by itself.
+    click(&mut cx, "bank-remember-1");
+    answer_pin(&view, &mut cx, "4711");
+    assert!(store_read(&view, &cx, |s| s.pin(ID).unwrap()).is_some());
+    assert!(!view.read_with(&cx, |a, _| a.settings.fetch_at_start));
+    view.update(&mut cx, |a, cx| a.select(Tab::Settings, cx));
+    click(&mut cx, "fetch-at-start");
+    assert!(view.read_with(&cx, |a, _| a.settings.fetch_at_start), "the user turns it on again");
 }
 
 // bank-connection: Encryption turned off / Two remembered PINs

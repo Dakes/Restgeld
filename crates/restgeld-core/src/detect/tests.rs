@@ -1034,6 +1034,38 @@ fn one_subscription_among_random_purchases_is_the_counterpartys_series() {
 }
 
 #[test]
+fn an_ended_subscription_among_purchases_stays_shown_as_ended() {
+    // An e-book flat rate of 7.99 € for two years, cancelled eight months ago; single e-books of
+    // 4.59 € to 11.89 € at the same shop all along, so the whole history is no fixed series.
+    let mut txs: Vec<Transaction> =
+        monthly(2024, 1, 5, 24).into_iter().zip(1..).map(|(date, id)| paypal(id, date, -799, "Buchladen")).collect();
+    let buys = [
+        (2024, 2, 17, -499),
+        (2024, 4, 3, -1_099),
+        (2024, 6, 22, -649),
+        (2024, 9, 9, -1_149),
+        (2024, 11, 28, -549),
+        (2025, 2, 14, -999),
+        (2025, 5, 2, -459),
+        (2025, 7, 19, -1_049),
+        (2025, 9, 30, -599),
+        (2025, 12, 11, -1_129),
+        (2026, 2, 23, -479),
+        (2026, 5, 8, -1_079),
+        (2026, 7, 1, -529),
+        (2026, 8, 12, -1_189),
+    ];
+    for (i, (y, m, day, c)) in buys.into_iter().enumerate() {
+        txs.push(paypal(100 + i as i64, d(y, m, day), c, "Buchladen"));
+    }
+    txs.sort_by_key(|t| t.data.booking_date);
+    // Nothing of the shop recurs now, so the last months do not replace the old subscription.
+    let s = only(run(&txs, d(2026, 8, 20)));
+    assert_eq!((s.key.part, s.members.len(), s.ended), (None, 24, true), "{s:#?}");
+    assert_eq!(s.kind, SeriesKind::Fixed { amount: Money::from_cents(-799) });
+}
+
+#[test]
 fn a_whole_counterparty_that_is_a_series_is_not_split() {
     // Rent with one deviating month: the counterparty itself is the series, no part key.
     let s = only(run(&rent(), d(2026, 11, 5)));

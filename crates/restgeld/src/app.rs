@@ -347,6 +347,14 @@ impl RestgeldApp {
         self.fixed_today.unwrap_or_else(|| chrono::Local::now().date_naive())
     }
 
+    /// The local time on [`Self::today`] (`YYYY-MM-DDTHH:MM:SS`), for what a fetch notes: the
+    /// next fetch period counts from its date, as the current one does from today.
+    pub fn now(&self) -> String {
+        let now = chrono::Local::now();
+        let day = self.fixed_today.unwrap_or_else(|| now.date_naive());
+        format!("{day}T{}", now.format("%H:%M:%S"))
+    }
+
     /// The app's currency (currency: Currency setting).
     pub fn currency(&self) -> Currency {
         self.settings.currency
@@ -732,9 +740,24 @@ impl RestgeldApp {
         cx.notify();
     }
 
+    /// A fetch runs or waits, an import runs, or a bank dialog is open: each goes on with the open
+    /// database, which a change of the encryption takes away for a while.
+    pub fn database_in_use(&self) -> bool {
+        self.banks.run.is_some()
+            || !self.banks.queue.is_empty()
+            || self.banks.pin_prompt.is_some()
+            || self.banks.connect.is_some()
+            || self.import.running
+    }
+
     /// Changes the password or turns encryption on or off on the background executor: key
-    /// derivation and the copy of the whole database would freeze the window.
+    /// derivation and the copy of the whole database would freeze the window. Refused while the
+    /// database is in use; the form says why.
     pub fn submit_security_form(&mut self, cx: &mut Context<Self>) {
+        if self.database_in_use() {
+            cx.notify();
+            return;
+        }
         let form = self.security_form;
         let pw = match form {
             SecurityForm::None => return,
@@ -1012,6 +1035,7 @@ impl Render for RestgeldApp {
                 .into_iter()
                 .chain(self.error_notice(cx))
                 .chain(screens::banks::approval_notice(self, cx))
+                .chain(screens::banks::new_accounts_notices(self, cx))
                 .collect()
         } else {
             vec![]

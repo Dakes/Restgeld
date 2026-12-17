@@ -26,6 +26,9 @@ CREATE TABLE bank_connection_accounts (
     product_name TEXT,
     selected INTEGER NOT NULL DEFAULT 0,
     last_fetch_at TEXT,
+    -- The format the bank offers for this account, as its last dialog reported it, so the card
+    -- can tell which accounts can be fetched without asking the bank. NULL: neither of the two.
+    format TEXT CHECK (format IN ('camt', 'mt940')),
     UNIQUE (connection_id, identifier)
 ) STRICT;
 

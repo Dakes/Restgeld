@@ -264,10 +264,18 @@ holder names, so it is bank data like the rest of the database and is never logg
 A bank can assign a new login name in an answer (return code 3072); the adapter then updates
 `login_name` to the one in the session, and the card shows the new one.
 
-Migration `003_bank_account_formats.sql` adds `bank_connection_accounts.format` (`camt`,
-`mt940` or NULL for neither), the format the bank offered in its last dialog. The connection's
-card needs it to grey out an account that cannot be fetched without asking the bank; it is a
-migration of its own because `002` may already have run on a development database.
+`bank_connection_accounts.format` (`camt`, `mt940` or NULL for neither) holds the format the
+bank offered in its last dialog. The connection's card needs it to grey out an account that
+cannot be fetched without asking the bank. It came as a migration `003` of its own and was folded
+into `002` on 2026-12-17 (one migration per branch, AGENTS.md); development databases that ran
+both are recreated.
+
+`002_bank_connections.down.sql` undoes `002`: it drops both tables and `accounts.fetched_as`, so
+bookings stay and bank connections, PINs and sessions go. `Store::revert` runs downs on a
+database without upgrading it first, after copying it to `restgeld.sqlite.v<from>`, and refuses a
+target at or above the current version and a database newer than the build. The developer tool
+`revert_db` (restgeld-store example) calls it: before a branch changes its migration, and to
+open a database with an older release (0.1.0 after `revert_db <dir> 1`).
 
 Settings file: `fetch_at_start` (bool, default false) and the table `[flicker]` with `width`
 (logical pixels of the five bars, default 300) and `speed` (frames a second, default 16), each
@@ -371,8 +379,13 @@ things to the log:
 The bank's refusal texts stay out in this mode too. CI runs clippy and these privacy tests with
 the feature.
 
-The PIN is held in a zeroizing wrapper on our side. The library keeps its own copy for the
-lifetime of a dialog and does not zeroize it; dialogs last seconds to minutes.
+The PIN the adapter hands on is held in restgeld's `Pin`, which overwrites it when dropped, and
+so are the PINs taken out of the database while it is decrypted. Other copies are freed without
+being overwritten: the library's `fints_client::Pin` (a plain cloned `String`, for the lifetime
+of a dialog), the `String` that `Store::pin` returns, the PIN and TAN text fields, and the message
+buffers of the transport. They live for seconds to minutes in the process's own memory, which
+nothing else reads; overwriting all of them would need a zeroizing type in the library
+(review of 2026-12-17).
 
 ### D12 Tests and the demo bank
 
@@ -497,6 +510,13 @@ raises, 13th salary and holiday pay, a pension, biweekly pay, part time, refunds
 employer, gaps and payday moves, a salary that stopped, and freelance invoices. A salary whose
 amount varies every month (hourly wage, small job) has no rule yet: it is found only by chance.
 
+An old level paid to the cent is an amount group of its own, and `parts::split` made such a group
+the counterparty's series before the last 12 months were judged; it had ended, so the current
+salary or rent was missing (review, 2026-12-17). An ended single group now gives way when the
+last 12 months are a current series; with nothing current after it, it stays the counterparty's
+ended series, so an ended subscription is still shown. Taking a group only while it runs was
+rejected: ended subscriptions among purchases would vanish.
+
 ## Risks / Trade-offs
 
 Findings of the source review of `fints-client` 0.3.0 (2026-12-15; all non-test code on the
@@ -551,8 +571,7 @@ Other risks:
 
 ## Migration Plan
 
-Migration `002` adds two tables and one nullable column. When it ships, its hash goes into
-`RELEASED`. Settings gain keys with defaults. Nothing connects to a bank until the user connects
+Migration `002` adds two tables and one nullable column; its hash is in `RELEASED` for 0.2.0. Settings gain keys with defaults. Nothing connects to a bank until the user connects
 one, so an update changes no behaviour by itself. The flake's package changes from a build from
 source to the release binary, for x86_64 Linux only; the flake builds nothing from source any
 more.
@@ -562,4 +581,6 @@ version is refused by an older one as today.
 ## Open Questions
 
 - Whether GLS offers the credit card account over FinTS, and whether its fetched statements carry
-  balances. Both outcomes are covered (unavailable account, D9); the check tool will tell.
+  balances. Both outcomes are covered (unavailable account, D9). Answered on 2026-12-17: the
+  maintainer's fetch got the credit card account from GLS as CAMT, and the accounts showed their
+  balances after the fetch.

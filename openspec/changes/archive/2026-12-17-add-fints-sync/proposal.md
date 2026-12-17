@@ -52,6 +52,9 @@ bookings from German banks itself, directly from the bank and without any servic
 - `build-and-release`: release builds carry the FinTS product registration number and a tagged
   release without it fails; other builds work without it; the flake's default package is the
   release binary, pinned after each release.
+- `app-shell`: the security changes wait while a fetch or import runs.
+- `recurrence-detection`: long histories, as a first fetch brings them, are judged by their last
+  12 months when the whole history is no series.
 
 ## Impact
 

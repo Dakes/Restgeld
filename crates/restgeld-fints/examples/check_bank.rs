@@ -22,7 +22,7 @@ use std::{
 };
 
 use chrono::{Days, Local};
-use restgeld_camt::Inputs;
+use restgeld_camt::{CamtError, Inputs};
 use restgeld_fints::{
     Access, Approval, Bank, BankAccount, BankError, Fetched, Format, Outcome, Period, Pin, Step,
     check::{self, Answer, Counts, Verdict},
@@ -147,18 +147,33 @@ fn finish(bank: &mut dyn Bank, mut step: Result<Step, BankError>) -> Result<Outc
     }
 }
 
+/// The kind of a parser error. Its text stays out: it can quote a value of the document.
+fn camt_error_kind(error: &CamtError) -> &'static str {
+    match error {
+        CamtError::NotXml(_) => "not XML",
+        CamtError::Unsupported(_) => "not a supported statement format",
+        CamtError::Malformed(_) => "malformed statement",
+        CamtError::UnknownCurrency(_) => "unknown currency",
+        CamtError::MixedCurrency { .. } => "amount in another currency than its account",
+    }
+}
+
 /// Counts what `restgeld-camt` reads from the documents.
 fn count_camt(booked: &[Vec<u8>], pending: &[Vec<u8>]) -> Result<Counts, String> {
     let mut inputs = Inputs::default();
     for (index, document) in booked.iter().enumerate() {
         restgeld_camt::add_bytes(&mut inputs, format!("document {index}"), document);
     }
-    if let Some(failure) = inputs.failures.first() {
-        return Err(format!("a document could not be read: {}", failure.error));
+    if !inputs.failures.is_empty() {
+        // Too large or a broken archive; the text of an archive's error is not ours to print.
+        return Err("a document could not be opened".to_owned());
     }
     let mut counts = Counts { documents: booked.len() + pending.len(), ..Counts::default() };
     for document in &inputs.documents {
-        let statements = document.result.as_ref().map_err(|error| format!("a document does not parse: {error}"))?;
+        let statements = document
+            .result
+            .as_ref()
+            .map_err(|error| format!("a document does not parse: {}", camt_error_kind(error)))?;
         for statement in statements {
             counts.booked += statement.transactions.len();
             counts.pending += statement.skipped_pending;

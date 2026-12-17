@@ -33,7 +33,7 @@ pub fn frames(challenge: &str) -> Option<Vec<Frame>> {
 /// The code as the bars send it (without the leading `0FFF`): lengths, data and both checksums
 /// in hexadecimal digits.
 pub fn render(challenge: &str) -> Option<String> {
-    parse(&clean(challenge)).map(|code| code.render())
+    parse(&clean(challenge)?).map(|code| code.render())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,15 +57,16 @@ const LENGTH: u32 = 0x3F;
 
 /// Without whitespace; from a free-text challenge only the part between `CHLGUC` and its four
 /// length digits and `CHLGTEXT`, with the leading zero its three-digit length lacks there.
-fn clean(challenge: &str) -> String {
+/// `None` when the four length digits end inside a character: no flicker code has one there.
+fn clean(challenge: &str) -> Option<String> {
     let code: String = challenge.chars().filter(|c| !c.is_whitespace()).collect();
     if let Some(start) = code.find("CHLGUC")
         && let Some(end) = code[start..].find("CHLGTEXT").map(|end| start + end)
         && start + 10 <= end
     {
-        return format!("0{}", &code[start + 10..end]);
+        return code.get(start + 10..end).map(|inner| format!("0{inner}"));
     }
-    code
+    Some(code)
 }
 
 /// Tries the forms in hbci4java's order: version 1.4 with two-digit lengths of the data
@@ -204,15 +205,15 @@ mod tests {
             assert_eq!(render(challenge).as_deref(), Some(expected), "{challenge}");
         }
 
-        let spec = parse(&clean("0248A0120452019980812345678")).unwrap();
+        let spec = parse(&clean("0248A0120452019980812345678").unwrap()).unwrap();
         assert_eq!(spec.version, Version::Hhd14);
         assert_eq!(spec.control, [1]);
         assert_eq!((spec.start.as_str(), spec.elements.as_slice()), ("2045201998", ["12345678".to_owned()].as_slice()));
         // A code of version 1.3, from a savings bank.
-        let old = parse(&clean("190277071234567041,00")).unwrap();
+        let old = parse(&clean("190277071234567041,00").unwrap()).unwrap();
         assert_eq!((old.version, old.start.as_str()), (Version::Hhd13, "77"));
         assert_eq!(old.elements, ["1234567", "1,00"]);
-        assert_eq!(parse(&clean("250891715637071234567041,00")).unwrap().control, Vec::<u8>::new());
+        assert_eq!(parse(&clean("250891715637071234567041,00").unwrap()).unwrap().control, Vec::<u8>::new());
 
         // The Luhn sum ends on 0 here, a special case of the check digit.
         let by_hand = Code {
@@ -242,5 +243,12 @@ mod tests {
         assert_eq!(frames("not a flicker code"), None);
         // One character short of what the length says.
         assert_eq!(frames("0248A012045201998081234567"), None);
+    }
+
+    #[test]
+    fn character_of_several_bytes_among_the_length_digits_is_unreadable() {
+        // The `€` spans bytes 9 to 11, so the code after the four length digits starts inside it.
+        assert_eq!(frames("CHLGUC123€45CHLGTEXT0000"), None);
+        assert_eq!(frames("Text CHLGUC 12€CHLGTEXT"), None);
     }
 }

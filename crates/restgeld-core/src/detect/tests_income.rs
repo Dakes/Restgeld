@@ -1,6 +1,6 @@
-//! Income over long and varied histories (recurrence-detection: Long histories, Occasional
-//! deviations). Every history is invented: a small fixed random generator varies days and
-//! amounts, so each test sees the same data on every run. None of them copies a real account.
+//! Income, and one rent, over long and varied histories (recurrence-detection: Long histories,
+//! Occasional deviations). Every history is invented: a small fixed random generator varies days
+//! and amounts, so each test sees the same data on every run. None of them copies a real account.
 
 use chrono::{Datelike, Days, Months, NaiveDate, Weekday};
 
@@ -34,6 +34,15 @@ struct History(Vec<Transaction>);
 
 impl History {
     fn credit(&mut self, date: NaiveDate, cents: i64, iban: &str) {
+        self.book(date, cents, "Arbeitgeber", iban);
+    }
+
+    /// A debit of `cents` (given as a magnitude) to a landlord.
+    fn debit(&mut self, date: NaiveDate, cents: i64, iban: &str) {
+        self.book(date, -cents, "Hausverwaltung", iban);
+    }
+
+    fn book(&mut self, date: NaiveDate, cents: i64, name: &str, iban: &str) {
         let id = TransactionId(i64::try_from(self.0.len()).unwrap() + 1);
         self.0.push(Transaction {
             id,
@@ -42,7 +51,7 @@ impl History {
                 booking_date: date,
                 amount: Money::from_cents(cents),
                 currency: "EUR".into(),
-                counterparty_name: Some("Arbeitgeber".into()),
+                counterparty_name: Some(name.into()),
                 counterparty_iban: Some(iban.into()),
                 ..TransactionData::default()
             },
@@ -60,6 +69,7 @@ impl History {
 
 const EMPLOYER: &str = "DE44500105175407324931";
 const OTHER_EMPLOYER: &str = "DE02120300000000202051";
+const LANDLORD: &str = "DE00120300001234567890";
 
 /// The `i`-th month after `start`, on `day` (the month's last day when it has fewer).
 fn month_day(start: NaiveDate, i: u32, day: u32) -> NaiveDate {
@@ -87,12 +97,12 @@ fn raised(cents: i64, ten_thousandths: i64) -> i64 {
     cents * (10_000 + ten_thousandths) / 10_000
 }
 
-/// The counting series of `iban`'s credits that has not ended.
-fn current_income<'a>(found: &'a [DetectedSeries], iban: &str) -> Vec<&'a DetectedSeries> {
+/// The counting series of `iban`'s bookings of `sign` that have not ended.
+fn current<'a>(found: &'a [DetectedSeries], sign: Sign, iban: &str) -> Vec<&'a DetectedSeries> {
     found
         .iter()
         .filter(|s| {
-            s.key.sign == Sign::Credit
+            s.key.sign == sign
                 && matches!(&s.key.party, Party::Iban { iban: i, .. } if i == iban)
                 && !s.ended
                 && s.counts(UserDecision::None, DetectionMode::Automatic, 0)
@@ -100,23 +110,32 @@ fn current_income<'a>(found: &'a [DetectedSeries], iban: &str) -> Vec<&'a Detect
         .collect()
 }
 
-/// What the forecast takes per occurrence: the fixed amount, or a group's average.
+fn current_income<'a>(found: &'a [DetectedSeries], iban: &str) -> Vec<&'a DetectedSeries> {
+    current(found, Sign::Credit, iban)
+}
+
+/// What the forecast takes per occurrence, as a magnitude: the fixed amount, or a group's
+/// average.
 fn expected(series: &DetectedSeries) -> i64 {
     match series.kind {
-        SeriesKind::Fixed { amount } => amount.cents(),
-        SeriesKind::Group { average, .. } => average.cents(),
+        SeriesKind::Fixed { amount } => amount.cents().abs(),
+        SeriesKind::Group { average, .. } => average.cents().abs(),
     }
 }
 
-/// Exactly one current, counting income series of `iban`, with this cadence, expecting
-/// `level` within `percent`.
-fn assert_income(found: &[DetectedSeries], iban: &str, cadence: Cadence, level: i64, percent: i64) {
-    let current = current_income(found, iban);
-    assert_eq!(current.len(), 1, "one current income series expected, found {found:#?}");
+/// Exactly one current, counting series of `iban`'s bookings of `sign`, with this cadence,
+/// expecting `level` (a magnitude) within `percent`.
+fn assert_current(found: &[DetectedSeries], sign: Sign, iban: &str, cadence: Cadence, level: i64, percent: i64) {
+    let current = current(found, sign, iban);
+    assert_eq!(current.len(), 1, "one current series expected, found {found:#?}");
     let series = current[0];
     assert_eq!(series.cadence, cadence, "{series:#?}");
     let amount = expected(series);
     assert!((amount - level).abs() * 100 <= level * percent, "expects {amount}, the level is {level}: {series:#?}");
+}
+
+fn assert_income(found: &[DetectedSeries], iban: &str, cadence: Cadence, level: i64, percent: i64) {
+    assert_current(found, Sign::Credit, iban, cadence, level, percent);
 }
 
 // 1. Ten years at the end of the month, a raise of 1.5 to 4 % every January.
@@ -360,6 +379,57 @@ fn whole_history_series_keeps_all_occurrences() {
     let found = h.detect(NaiveDate::from_ymd_opt(2025, 1, 8).unwrap());
     assert_income(&found, EMPLOYER, Cadence::Monthly, 131_500, 0);
     assert_eq!(current_income(&found, EMPLOYER)[0].members.len(), 36);
+}
+
+// recurrence-detection: Long histories / Old level to the cent
+// 16. Like history 3, but the first level is exactly 2 650 every month and the later levels
+// differ by a few euros. The old level recurs on its own to the cent; it has ended and must not
+// hide the current salary.
+#[test]
+fn first_level_to_the_cent_then_amounts_that_differ() {
+    let mut rng = Rng::new(16);
+    let mut h = History::default();
+    let start = NaiveDate::from_ymd_opt(2022, 6, 1).unwrap();
+    let mut pay = 0;
+    for i in 0..30 {
+        pay = match i {
+            4 => 360_000,
+            17 => 410_000,
+            25 => 316_000,
+            0..9 => 265_000,
+            9..25 => 300_000 + rng.range(-2_500, 2_500),
+            _ => 307_500 + rng.range(-2_500, 2_500),
+        };
+        h.credit(bank_day(month_day(start, i, 27)), pay, EMPLOYER);
+    }
+    for (month, day, cents) in [(4, 12, 4_500), (11, 3, 1_240), (19, 20, 15_000), (27, 5, 3_190)] {
+        h.credit(month_day(start, month, day), cents, EMPLOYER);
+    }
+    let found = h.detect(NaiveDate::from_ymd_opt(2024, 12, 10).unwrap());
+    assert_income(&found, EMPLOYER, Cadence::Monthly, pay, 5);
+}
+
+// recurrence-detection: Long histories / Rent to the cent, then varying
+// 17. The same for a debit: rent of exactly 750 for a year and a half, then a new management
+// adds a metered heating share (812 ± 6), a year later 5 % more; one back payment of utilities.
+// The current rent must be in the forecast, not only the ended fixed one.
+#[test]
+fn rent_to_the_cent_then_varying() {
+    let mut rng = Rng::new(17);
+    let mut h = History::default();
+    let start = NaiveDate::from_ymd_opt(2021, 1, 1).unwrap();
+    let mut rent = 0;
+    for i in 0..48 {
+        rent = match i {
+            0..18 => 75_000,
+            18..36 => 81_200 + rng.range(-600, 600),
+            _ => raised(81_200, 500) + rng.range(-600, 600),
+        };
+        h.debit(month_day(start, i, u32::try_from(rng.range(1, 3)).unwrap()), rent, LANDLORD);
+    }
+    h.debit(month_day(start, 27, 15), 26_380, LANDLORD);
+    let found = h.detect(NaiveDate::from_ymd_opt(2025, 1, 5).unwrap());
+    assert_current(&found, Sign::Debit, LANDLORD, Cadence::Monthly, rent, 5);
 }
 
 // 13. Against: a freelancer's client pays invoices of any size at any time, none to four a

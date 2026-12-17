@@ -9,7 +9,7 @@ use restgeld_core::{
 use rusqlite::{OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
-use crate::{Store, StoreError};
+use crate::{ConnectionId, Store, StoreError};
 
 /// Days within which a transfer's counterpart must be booked.
 pub const TRANSFER_WINDOW_DAYS: i64 = 5;
@@ -63,6 +63,18 @@ impl FetchFormat {
 
 /// `imports.file_name` of a fetch starts with this, which no file name can: `fints://camt`.
 pub const FETCH_MARKER: &str = "fints://";
+
+/// One account's fetch from the bank, for [`Store::import_fetch`].
+#[derive(Clone, Copy, Debug)]
+pub struct AccountFetch<'a> {
+    pub format: FetchFormat,
+    pub connection: ConnectionId,
+    /// The account as the connection lists it.
+    pub identifier: &'a str,
+    /// When it was fetched (`YYYY-MM-DDTHH:MM:SS`, the app's date): the next fetch of the account
+    /// starts 14 days before.
+    pub at: &'a str,
+}
 
 /// The latest import of an account.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,9 +269,15 @@ impl Store {
     }
 
     /// Deletes the account with its transactions, balances and links; linked counterparts on
-    /// other accounts are no longer transfers.
+    /// other accounts are no longer transfers. Bank connections untick it and forget its fetches,
+    /// so ticked again it is fetched as at first (bank-sync: Start over from the bank).
     pub fn delete_account(&mut self, id: AccountId) -> Result<(), StoreError> {
         let tx = self.conn_mut().transaction()?;
+        let identifier: Option<String> =
+            tx.query_row("SELECT identifier FROM accounts WHERE id = ?1", [id.0], |r| r.get(0)).optional()?;
+        if let Some(identifier) = identifier {
+            crate::bank::forget_account(&tx, &identifier)?;
+        }
         // Peers on other accounts of links that touch this account stop being transfers.
         tx.execute(
             "UPDATE transactions SET is_transfer = 0
@@ -290,17 +308,17 @@ impl Store {
         self.import(account, batch, None)
     }
 
-    /// Imports one fetch of one account from the bank, all its parts as one statement, in a
-    /// single database transaction (bank-sync: No duplicates across fetch and file, Atomic per
-    /// account). The format of the first fetch stays the account's format; `batch.file_name`
-    /// is replaced by the fetch marker.
+    /// Imports one fetch of one account from the bank, all its parts as one statement, and notes
+    /// the fetch at the connection, in a single database transaction (bank-sync: No duplicates
+    /// across fetch and file, Atomic per account, Fetch period). The format of the first fetch
+    /// stays the account's format; `batch.file_name` is replaced by the fetch marker.
     pub fn import_fetch(
         &mut self,
         account: AccountId,
-        format: FetchFormat,
+        fetch: &AccountFetch,
         batch: &ImportBatch,
     ) -> Result<ImportCounts, StoreError> {
-        self.import(account, batch, Some(format))
+        self.import(account, batch, Some(fetch))
     }
 
     /// The format the account is fetched in, once it was fetched.
@@ -321,14 +339,14 @@ impl Store {
         &mut self,
         account: AccountId,
         batch: &ImportBatch,
-        fetch: Option<FetchFormat>,
+        fetch: Option<&AccountFetch>,
     ) -> Result<ImportCounts, StoreError> {
         let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         let tx = self.conn_mut().transaction()?;
         let fetched_as: Option<String> =
             tx.query_row("SELECT fetched_as FROM accounts WHERE id = ?1", [account.0], |r| r.get(0))?;
         let fetched_as = fetched_as.as_deref().and_then(FetchFormat::parse);
-        let file_name = match fetch {
+        let file_name = match fetch.map(|f| f.format) {
             // The same booking reads differently in MT940 and in a CAMT file, so the fingerprint
             // cannot tell that it is one booking: such an account has one source only.
             None if fetched_as == Some(FetchFormat::Mt940) => return Err(StoreError::FilledFromBank),
@@ -405,6 +423,9 @@ impl Store {
             "UPDATE imports SET read = ?2, new = ?3, duplicate = ?4 WHERE id = ?1",
             params![import_id, counts.read as i64, counts.new as i64, counts.duplicate as i64],
         )?;
+        if let Some(fetch) = fetch {
+            crate::bank::note_account_fetch(&tx, fetch.connection, fetch.identifier, fetch.at)?;
+        }
         tx.commit()?;
         Ok(counts)
     }

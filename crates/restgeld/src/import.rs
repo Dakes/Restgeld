@@ -8,6 +8,7 @@ use restgeld_camt::{Inputs, Statement};
 use restgeld_core::{Account, AccountId, AccountKind, Balance, Currency, Transaction};
 use restgeld_store::{
     ConnectionId, FetchFormat, ImportBatch, LastImport, NewAccount, SettlementCandidate, Store, StoreError,
+    ledger::AccountFetch,
 };
 use rust_i18n::t;
 
@@ -105,6 +106,20 @@ pub struct ImportResultRow {
     pub errors: Vec<String>,
     /// Fetched from the bank named in `name` (bank-sync: Fetch result).
     pub fetched: bool,
+    /// A new account of this connection's fetch: it waits for the new-account dialog, or after a
+    /// fetch at start for the user to add it, until its statement is stored, refused or skipped.
+    pub waiting: Option<ConnectionId>,
+}
+
+/// What a fetch at start got for accounts restgeld does not know yet. It waits apart from the
+/// import, in memory only, until the user adds it or the connection's next fetch brings it again
+/// (bank-sync: Fetch at start).
+#[derive(Debug)]
+pub struct Parked {
+    pub connection: ConnectionId,
+    pub bank: String,
+    /// Each with the label of its result line.
+    statements: Vec<(String, Queued)>,
 }
 
 #[derive(Debug)]
@@ -125,6 +140,9 @@ type FetchLine = (usize, Result<crate::banking::FetchedAccount, (String, String)
 #[derive(Clone, Debug)]
 struct FetchSource {
     connection: ConnectionId,
+    /// The account as the connection lists it, and when it was fetched: noted with its bookings.
+    listed: String,
+    at: String,
     format: FetchFormat,
     /// The bank's name for the account, for the new-account dialog.
     product_name: Option<String>,
@@ -156,7 +174,6 @@ impl Stored {
 /// (`finish`) a card without settlement account gets the only checking account of its currency,
 /// transfers are linked and the ledger is read.
 fn store_run(store: &mut Store, run: Vec<(Account, Queued)>, finish: bool, currency: Currency) -> Stored {
-    let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
     let files = run
         .into_iter()
         .map(|(account, q)| {
@@ -174,13 +191,15 @@ fn store_run(store: &mut Store, run: Vec<(Account, Queued)>, finish: bool, curre
                     .import_batch(account.id, &batch)
                     .map_err(|e| format!("{}: {}", q.file_name, errors::store_error(&e))),
                 // One account's whole fetch as one statement, in one database transaction.
-                Some(source) => store
-                    .import_fetch(account.id, source.format, &batch)
-                    .and_then(|counts| {
-                        store.record_account_fetch(source.connection, &q.statement.account_identifier, &now)?;
-                        Ok(counts)
-                    })
-                    .map_err(|e| errors::store_error(&e)),
+                Some(source) => {
+                    let fetch = AccountFetch {
+                        format: source.format,
+                        connection: source.connection,
+                        identifier: &source.listed,
+                        at: &source.at,
+                    };
+                    store.import_fetch(account.id, &fetch, &batch).map_err(|e| errors::store_error(&e))
+                }
             };
             (q.row, account.name, result)
         })
@@ -251,6 +270,15 @@ pub struct ImportSession {
 }
 
 impl ImportSession {
+    /// A statement could not be stored; a fetched account counts as failed.
+    fn fail_row(&mut self, row: usize, message: String) {
+        if self.rows[row].fetched {
+            self.failed_accounts += 1;
+        }
+        self.rows[row].waiting = None;
+        self.rows[row].errors.push(message);
+    }
+
     fn row_for(&mut self, name: &str) -> usize {
         if let Some(i) = self.rows.iter().position(|r| r.name == name && !r.fetched) {
             return i;
@@ -384,14 +412,16 @@ impl RestgeldApp {
     }
 
     /// Stores what a fetch got, one statement per account, through the same queue as files
-    /// (bank-sync: Same import as files, Fetch result). `failures` get a result line each.
-    /// Returns the result rows of the fetch's accounts.
+    /// (bank-sync: Same import as files, Fetch result). `failures` get a result line each. After
+    /// a fetch `at_start` accounts restgeld does not know are parked for a notice, since that
+    /// fetch opens no dialog. Returns the result rows of the fetch's accounts.
     pub(crate) fn import_fetched(
         &mut self,
         bank: &str,
         fetched: Vec<crate::banking::FetchedAccount>,
         failures: &[crate::banking::FailedAccount],
         clear: bool,
+        at_start: bool,
         cx: &mut Context<Self>,
     ) -> std::ops::Range<usize> {
         if clear {
@@ -399,6 +429,7 @@ impl RestgeldApp {
         }
         let first_row = self.import.rows.len();
         let currency = self.currency();
+        let at = self.now();
         self.import.running = true;
         self.import.fetching = true;
         self.import.failed_accounts = failures.len();
@@ -409,6 +440,7 @@ impl RestgeldApp {
             .chain(fetched.into_iter().map(|account| (account.order, Ok(account))))
             .collect();
         lines.sort_by_key(|(order, _)| *order);
+        let mut parked: Option<Parked> = None;
         for (_, line) in lines {
             let account = match line {
                 Ok(account) => account,
@@ -423,22 +455,43 @@ impl RestgeldApp {
             // app's currency).
             if let Some(other) = account.statement.currency.filter(|c| *c != currency) {
                 let text = t!("import.fetch_currency", currency = other.code(), setting = currency.code());
-                self.import.rows[row].errors.push(text.into_owned());
-                self.import.failed_accounts += 1;
+                self.import.fail_row(row, text.into_owned());
                 continue;
             }
-            self.import.queue.push_back(Queued {
+            let unknown = matches!(
+                self.store.as_ref().map(|s| s.account_by_identifier(&account.statement.account_identifier)),
+                Some(Ok(None))
+            );
+            let (connection, label) = (account.connection, account.label);
+            let queued = Queued {
                 row,
                 file_name: String::new(),
                 archive_name: None,
                 sha256: account.sha256,
                 statement: account.statement,
                 fetch: Some(FetchSource {
-                    connection: account.connection,
+                    connection,
+                    listed: account.listed,
+                    at: at.clone(),
                     format: account.format,
                     product_name: account.product_name,
                 }),
-            });
+            };
+            // A new account waits for the new-account dialog, or after a fetch at start for the notice.
+            if unknown {
+                self.import.rows[row].waiting = Some(connection);
+            }
+            if at_start && unknown {
+                let waiting =
+                    parked.get_or_insert_with(|| Parked { connection, bank: bank.to_owned(), statements: Vec::new() });
+                waiting.statements.push((label, queued));
+            } else {
+                self.import.queue.push_back(queued);
+            }
+        }
+        if let Some(parked) = parked {
+            self.banks.parked.retain(|p| p.connection != parked.connection);
+            self.banks.parked.push(parked);
         }
         self.import.sort_queue();
         let rows = first_row..self.import.rows.len();
@@ -473,17 +526,28 @@ impl RestgeldApp {
         let mut run: Vec<(Account, Queued)> = Vec::new();
         while let Some(q) = self.import.queue.front() {
             match store.account_by_identifier(&q.statement.account_identifier) {
-                // The account was made in another currency: its file would mix two.
+                // The account was made in another currency: its statement would mix two.
                 Ok(Some(account)) if q.statement.currency.is_some_and(|c| c.code() != account.currency) => {
                     let q = self.import.queue.pop_front().expect("front exists");
-                    let text = t!(
-                        "import.account_currency",
-                        file = q.file_name,
-                        account = account.name,
-                        account_currency = account.currency,
-                        currency = currency.code()
-                    );
-                    self.import.rows[q.row].errors.push(text.into_owned());
+                    let (name, account_currency, currency) = (account.name, account.currency, currency.code());
+                    let text = if q.fetch.is_some() {
+                        t!(
+                            "import.fetch_account_currency",
+                            account = name,
+                            account_currency = account_currency,
+                            currency = currency
+                        )
+                    } else {
+                        let file = q.file_name.as_str();
+                        t!(
+                            "import.account_currency",
+                            file = file,
+                            account = name,
+                            account_currency = account_currency,
+                            currency = currency
+                        )
+                    };
+                    self.import.fail_row(q.row, text.into_owned());
                 }
                 Ok(Some(account)) => {
                     let q = self.import.queue.pop_front().expect("front exists");
@@ -546,7 +610,7 @@ impl RestgeldApp {
                 }
                 Err(e) => {
                     let q = self.import.queue.pop_front().expect("front exists");
-                    self.import.rows[q.row].errors.push(errors::store_error(&e));
+                    self.import.fail_row(q.row, errors::store_error(&e));
                 }
             }
         }
@@ -573,10 +637,11 @@ impl RestgeldApp {
 
     /// Takes over what the background run stored, then asks the next question or finishes.
     fn after_stored(&mut self, stored: Stored, finish: bool, cx: &mut Context<Self>) {
-        for (row, account, result) in stored.files {
-            let row = &mut self.import.rows[row];
+        for (index, account, result) in stored.files {
             match result {
                 Ok(c) => {
+                    let row = &mut self.import.rows[index];
+                    row.waiting = None;
                     row.read += c.read;
                     row.new += c.new;
                     row.duplicate += c.duplicate;
@@ -588,12 +653,7 @@ impl RestgeldApp {
                         row.accounts.push(account);
                     }
                 }
-                Err(message) => {
-                    if row.fetched {
-                        self.import.failed_accounts += 1;
-                    }
-                    row.errors.push(message);
-                }
+                Err(message) => self.import.fail_row(index, message),
             }
         }
         self.import.transfers_linked += stored.linked;
@@ -622,6 +682,48 @@ impl RestgeldApp {
         }
     }
 
+    /// "Add" on the notice of a fetch at start: the connection's parked statements go into the
+    /// import, which asks for each new account (bank-sync: Fetch at start).
+    pub fn add_new_accounts(&mut self, connection: ConnectionId, cx: &mut Context<Self>) {
+        // The button waits while an import runs: a running import takes nothing into its queue.
+        if self.import.running {
+            return;
+        }
+        let Some(index) = self.banks.parked.iter().position(|p| p.connection == connection) else { return };
+        let parked = self.banks.parked.remove(index);
+        self.import.running = true;
+        let mut taken = Vec::new();
+        for (label, mut q) in parked.statements {
+            // Its result line while the results still show that fetch, else a new one; it waits
+            // until the dialog is answered.
+            let shown = self.import.rows.iter().enumerate().position(|(i, r)| {
+                r.waiting == Some(connection) && r.accounts == std::slice::from_ref(&label) && !taken.contains(&i)
+            });
+            q.row = shown.unwrap_or_else(|| self.import.fetch_row(&parked.bank, &label));
+            self.import.rows[q.row].waiting = Some(connection);
+            taken.push(q.row);
+            self.import.queue.push_back(q);
+        }
+        self.import.sort_queue();
+        cx.notify();
+        self.process_import_queue(cx);
+    }
+
+    /// The connection's next fetch brings its new accounts again: the parked statements go, and
+    /// with them the notice; their result lines say that nothing was stored.
+    pub(crate) fn drop_parked(&mut self, connection: ConnectionId) {
+        let before = self.banks.parked.len();
+        self.banks.parked.retain(|p| p.connection != connection);
+        // Rows of added accounts wait for their dialog, not for this.
+        if self.banks.parked.len() == before {
+            return;
+        }
+        for row in self.import.rows.iter_mut().filter(|r| r.waiting == Some(connection)) {
+            row.waiting = None;
+            row.skipped += 1;
+        }
+    }
+
     /// The new-account dialog was confirmed.
     pub fn confirm_new_account(&mut self, cx: &mut Context<Self>) {
         let (Some(draft), Some(store)) = (self.import.asking.take(), self.store.as_ref()) else { return };
@@ -642,7 +744,7 @@ impl RestgeldApp {
             let mut keep = VecDeque::new();
             while let Some(q) = self.import.queue.pop_front() {
                 if q.statement.account_identifier == new.identifier {
-                    self.import.rows[q.row].errors.push(errors::store_error(&e));
+                    self.import.fail_row(q.row, errors::store_error(&e));
                 } else {
                     keep.push_back(q);
                 }
@@ -660,6 +762,7 @@ impl RestgeldApp {
         while let Some(q) = self.import.queue.pop_front() {
             if q.statement.account_identifier == draft.identifier {
                 self.import.rows[q.row].skipped += 1;
+                self.import.rows[q.row].waiting = None;
             } else {
                 keep.push_back(q);
             }
@@ -774,6 +877,9 @@ impl RestgeldApp {
 
     /// Result line text, e.g. "214 transactions, 12 new, 202 already present".
     pub fn result_summary(row: &ImportResultRow) -> SharedString {
+        if row.waiting.is_some() {
+            return t!("import.fetch_waiting").to_string().into();
+        }
         if row.fetched && row.skipped > 0 {
             return t!("import.fetch_skipped").to_string().into();
         }

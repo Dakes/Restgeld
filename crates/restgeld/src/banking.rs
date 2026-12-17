@@ -234,10 +234,6 @@ fn same_identifier(a: &str, b: &str) -> bool {
     compact(a) == compact(b)
 }
 
-fn now() -> String {
-    chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
-}
-
 /// One account's CAMT documents as one statement (bank-sync: No duplicates across fetch and
 /// file): every document must parse and be for `identifier`; the entries of the pending documents
 /// all count as pending, whatever status they carry.
@@ -377,6 +373,8 @@ pub enum ConnectStep {
 /// a connection).
 #[allow(missing_debug_implementations)] // holds GPUI handles and the bank
 pub struct ConnectDialog {
+    /// Tells this dialog from one opened after it, for the bank's answers still on their way.
+    pub serial: u64,
     pub step: ConnectStep,
     pub search: Entity<TextInput>,
     /// The banks the search field lists, found again when its text changes, not on every frame.
@@ -423,6 +421,8 @@ pub enum Phase {
 struct Planned {
     /// Its place among the ticked accounts, for the order of the result lines.
     order: usize,
+    /// The account as the connection lists it, where its fetch is noted.
+    listed: String,
     account: BankAccount,
     format: Format,
     period: Period,
@@ -435,6 +435,8 @@ struct Planned {
 pub struct FetchedAccount {
     pub order: usize,
     pub connection: ConnectionId,
+    /// The account as the connection lists it.
+    pub listed: String,
     pub label: String,
     pub product_name: Option<String>,
     pub format: FetchFormat,
@@ -481,6 +483,12 @@ impl Run {
     fn fail(&mut self, order: usize, label: String, failure: Failure) {
         self.log.account_failed(order, &failure);
         self.failures.push((order, label, failure));
+    }
+
+    /// The bank rejected the PIN in any step of this fetch.
+    fn pin_rejected(&self) -> bool {
+        let rejected = Failure::Bank(BankError::PinRejected);
+        self.fatal.as_ref() == Some(&rejected) || self.failures.iter().any(|(_, _, failure)| *failure == rejected)
     }
 }
 
@@ -551,7 +559,8 @@ type BankWork = Box<dyn FnOnce(&mut dyn Bank) -> Result<Step, BankError> + Send>
 /// Which exchange with a bank a step belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Job {
-    Connect,
+    /// The connect dialog with this serial.
+    Connect(u64),
     Fetch(ConnectionId),
 }
 
@@ -582,6 +591,8 @@ pub struct BankUi {
     pub last_failure: HashMap<ConnectionId, String>,
     /// The error log of each connection's last fetch in this session.
     pub logs: HashMap<ConnectionId, ErrorLog>,
+    /// New accounts of a fetch at start, per connection, until the user adds them.
+    pub parked: Vec<crate::import::Parked>,
     /// The error log just copied, for the button's answer.
     pub copied: Option<LogSource>,
     /// Scroll positions of the approval dialog of a fetch and of the PIN question.
@@ -607,15 +618,20 @@ impl BankUi {
         if let Some(d) = &self.connect
             && d.step == ConnectStep::Approval
         {
-            return d.approval.as_ref().map(|a| (Job::Connect, a));
+            return d.approval.as_ref().map(|a| (Job::Connect(d.serial), a));
         }
         let run = self.run.as_ref()?;
         run.approval.as_ref().map(|a| (Job::Fetch(run.connection), a))
     }
 
+    /// The connect dialog with this serial, if it is still open.
+    fn connect_dialog(&mut self, serial: u64) -> Option<&mut ConnectDialog> {
+        self.connect.as_mut().filter(|d| d.serial == serial)
+    }
+
     fn approval_mut(&mut self, job: Job) -> Option<&mut ApprovalView> {
         match job {
-            Job::Connect => self.connect.as_mut()?.approval.as_mut(),
+            Job::Connect(serial) => self.connect_dialog(serial)?.approval.as_mut(),
             Job::Fetch(id) => self.run.as_mut().filter(|r| r.connection == id)?.approval.as_mut(),
         }
     }
@@ -662,7 +678,13 @@ impl RestgeldApp {
         };
         match load_connections(store, self.banking.as_ref()) {
             Ok(connections) => self.banks.connections = connections,
-            Err(e) => self.report_store_error("cannot load bank connections", &e),
+            Err(e) => return self.report_store_error("cannot load bank connections", &e),
+        }
+        // Fetching at start needs a remembered PIN. With the last one gone it is off, so that it
+        // does not come back by itself with the next remembered PIN (bank-sync: Fetch at start).
+        if self.settings.fetch_at_start && !self.banks.connections.iter().any(|c| c.connection.pin_remembered) {
+            self.settings.fetch_at_start = false;
+            self.save_settings();
         }
     }
 
@@ -715,7 +737,9 @@ impl RestgeldApp {
                 TextInputEvent::Changed => this.clear_connect_error(cx),
             }),
         ];
+        let serial = self.next_serial();
         self.banks.connect = Some(ConnectDialog {
+            serial,
             step: ConnectStep::Bank,
             search,
             results: self.banking.search(""),
@@ -753,6 +777,13 @@ impl RestgeldApp {
     /// A bank picked from the search.
     pub fn choose_bank(&mut self, bank: directory::Bank, cx: &mut Context<Self>) {
         let Some(d) = &mut self.banks.connect else { return };
+        // Login name and PIN belong to the bank they were typed for; so does the error log.
+        if d.bank.as_ref().is_some_and(|b| b.blz != bank.blz) {
+            d.login.update(cx, TextInput::clear);
+            d.pin.update(cx, TextInput::clear);
+            d.log = ErrorLog::default();
+            self.banks.copied = None;
+        }
         d.bank = Some(bank);
         d.step = ConnectStep::Login;
         d.error = None;
@@ -769,6 +800,10 @@ impl RestgeldApp {
         }
         d.step = ConnectStep::Bank;
         d.error = None;
+        // The search starts over with every bank; clearing the field sends no change event.
+        d.search.update(cx, TextInput::clear);
+        d.results = self.banking.search("");
+        d.list_scroll.to_top();
         self.focus_request = Some(FocusTarget::ConnectSearch);
         cx.notify();
     }
@@ -796,6 +831,9 @@ impl RestgeldApp {
             return;
         }
         let Some(bank) = d.bank.clone() else { return };
+        // Each attempt has its own error log; one refused before asking the bank has none.
+        d.log = ErrorLog::default();
+        self.banks.copied = None;
         let login = d.login.read(cx).text().trim().to_owned();
         // Straight into the wrapper that overwrites it when dropped.
         let pin = Pin::new(d.pin.read(cx).text());
@@ -813,21 +851,25 @@ impl RestgeldApp {
         d.busy = true;
         d.error = None;
         d.log = ErrorLog::new("connect", &bank.blz);
-        self.banks.copied = None;
         cx.notify();
         let access = Access { blz: bank.blz.clone(), login_name: login, pin, session: None };
         let service = self.banking.clone();
+        let serial = d.serial;
         let task = cx.background_spawn(async move { session_setup(&*service, &access, true) });
         cx.spawn(async move |this, cx| {
             let (result, trace) = task.await;
-            let _ = this.update(cx, |this, cx| this.connect_methods(result, trace, cx));
+            let _ = this.update(cx, |this, cx| this.connect_methods(serial, result, trace, cx));
         })
         .detach();
     }
 
-    fn connect_methods(&mut self, result: Connected, trace: Vec<String>, cx: &mut Context<Self>) {
-        let Some(d) = &mut self.banks.connect else {
-            // Closed meanwhile: the synchronisation left no dialog open.
+    fn connect_methods(&mut self, serial: u64, result: Connected, trace: Vec<String>, cx: &mut Context<Self>) {
+        let Some(d) = self.banks.connect_dialog(serial) else {
+            // Closed meanwhile, and a dialog opened since then did not ask: the answer is ended,
+            // which sends nothing as the synchronisation left no dialog open.
+            if let Ok((handle, _)) = result {
+                Self::end_quietly(handle, None, cx);
+            }
             return;
         };
         d.log.methods(trace, &methods_of(&result));
@@ -876,8 +918,9 @@ impl RestgeldApp {
         }
         d.handle = Some(handle);
         d.busy = true;
+        let job = Job::Connect(d.serial);
         cx.notify();
-        self.bank_step(Job::Connect, error_log::open_line(method), Box::new(|bank| bank.open()), cx);
+        self.bank_step(job, error_log::open_line(method), Box::new(|bank| bank.open()), cx);
     }
 
     /// The connect failed: nothing is saved, the dialog keeps the login name and says why.
@@ -965,7 +1008,7 @@ impl RestgeldApp {
         if let Some(handle) = d.handle.take() {
             Self::end_quietly(handle, d.connection, cx);
         }
-        // A step still on its way finds no dialog and ends the bank's dialog itself.
+        // A step still on its way finds no dialog of its serial and ends the bank's dialog itself.
         self.banks.pin_info = None;
         self.focus_request = Some(FocusTarget::Root);
         cx.notify();
@@ -988,6 +1031,7 @@ impl RestgeldApp {
         let (bank_name, remembered) =
             self.banks.view(id).map_or_default(|v| (v.connection.bank_name.clone(), v.connection.pin_remembered));
         self.prepare_results();
+        self.drop_parked(id);
         let mut run = Run::new(id, bank_name, false, remembered);
         run.handle = Some(handle);
         self.banks.run = Some(run);
@@ -1183,6 +1227,8 @@ impl RestgeldApp {
         let mut run = Run::new(c.id, c.bank_name.clone(), at_start, view.connection.pin_remembered);
         run.phase = Phase::Connecting;
         run.log = ErrorLog::new("fetch", &c.blz);
+        // This fetch brings the connection's new accounts again.
+        self.drop_parked(c.id);
         self.banks.run = Some(run);
         self.banks.last_failure.remove(&c.id);
         self.banks.copied = None;
@@ -1296,6 +1342,7 @@ impl RestgeldApp {
             let Some(format) = account.availability.format() else { continue };
             run.todo.push_back(Planned {
                 order,
+                listed: account.account.identifier.clone(),
                 account: bank_account.clone(),
                 format: bank_format(format),
                 period: fetch_period(account.account.last_fetch_at.as_deref(), today),
@@ -1408,7 +1455,7 @@ impl RestgeldApp {
     }
 
     fn run_balance(&mut self, balance: Option<restgeld_fints::Balance>, cx: &mut Context<Self>) {
-        let today = self.today();
+        let (today, now) = (self.today(), self.now());
         let Some(run) = &mut self.banks.run else { return };
         let Some((planned, Some(statement))) = &mut run.current else { return };
         if let Some(balance) = balance
@@ -1421,7 +1468,7 @@ impl RestgeldApp {
             return self.run_next_account(cx);
         }
         // The balance was asked just now: newer than any stored before.
-        statement.created = Some(now());
+        statement.created = Some(now);
         let sha = run.pending_sha.take().unwrap_or_default();
         self.run_account_done(sha, cx);
     }
@@ -1432,6 +1479,7 @@ impl RestgeldApp {
         run.fetched.push(FetchedAccount {
             order: planned.order,
             connection: run.connection,
+            listed: planned.listed,
             label: planned.label,
             product_name: planned.product_name,
             format: fetch_format(planned.format),
@@ -1474,7 +1522,7 @@ impl RestgeldApp {
             run.log.exchange("end the dialog", ended.trace.clone());
         }
         // A wrong PIN must not lock the access: the remembered one goes (bank-connection: PIN rejected).
-        if run.fatal == Some(Failure::Bank(BankError::PinRejected))
+        if run.pin_rejected()
             && let Some(Err(e)) = self.store.as_ref().map(|s| s.forget_pin(id))
         {
             log::error!("cannot forget the rejected PIN: {e}");
@@ -1508,9 +1556,9 @@ impl RestgeldApp {
         }
         let fetched = std::mem::take(&mut run.fetched);
         let failures = std::mem::take(&mut run.failures);
-        let bank_name = run.bank_name.clone();
+        let (bank_name, at_start) = (run.bank_name.clone(), run.at_start);
         let clear = std::mem::take(&mut self.banks.clear_results);
-        let rows = self.import_fetched(&bank_name, fetched, &failures, clear, cx);
+        let rows = self.import_fetched(&bank_name, fetched, &failures, clear, at_start, cx);
         if let Some(run) = &mut self.banks.run {
             run.rows = rows;
         }
@@ -1527,7 +1575,9 @@ impl RestgeldApp {
             (None, false) => (String::new(), None),
         };
         for row in self.import.rows.get(run.rows.clone()).unwrap_or_default() {
-            run.log.note(if row.errors.is_empty() {
+            run.log.note(if row.waiting.is_some() {
+                "a new account waits to be added".to_owned()
+            } else if row.errors.is_empty() {
                 format!(
                     "imported an account: {} read, {} new, {} already there, {} pending left out",
                     row.read, row.new, row.duplicate, row.pending_skipped
@@ -1544,7 +1594,8 @@ impl RestgeldApp {
             log::warn!("bank fetch failed; the error log:\n{}", run.log.text());
         }
         self.banks.logs.insert(id, run.log.clone());
-        if let Some(Err(e)) = self.store.as_ref().map(|s| s.record_fetch(id, &now(), &outcome)) {
+        let now = self.now();
+        if let Some(Err(e)) = self.store.as_ref().map(|s| s.record_fetch(id, &now, &outcome)) {
             self.report_store_error("cannot note the fetch", &e);
         }
         match text {
@@ -1600,7 +1651,7 @@ impl RestgeldApp {
     /// Runs `work` with the job's bank on the background executor; `what` names it in the error log.
     fn bank_step(&mut self, job: Job, what: String, work: BankWork, cx: &mut Context<Self>) {
         let handle = match job {
-            Job::Connect => self.banks.connect.as_mut().and_then(|d| d.handle.take()),
+            Job::Connect(serial) => self.banks.connect_dialog(serial).and_then(|d| d.handle.take()),
             Job::Fetch(id) => self.banks.run.as_mut().filter(|r| r.connection == id).and_then(|r| r.handle.take()),
         };
         let Some(mut handle) = handle else { return };
@@ -1613,7 +1664,7 @@ impl RestgeldApp {
             let (handle, result, trace) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let log = match job {
-                    Job::Connect => this.banks.connect.as_mut().map(|d| &mut d.log),
+                    Job::Connect(serial) => this.banks.connect_dialog(serial).map(|d| &mut d.log),
                     Job::Fetch(id) => this.banks.run.as_mut().filter(|r| r.connection == id).map(|r| &mut r.log),
                 };
                 if let Some(log) = log {
@@ -1627,31 +1678,34 @@ impl RestgeldApp {
 
     fn step_done(&mut self, job: Job, handle: Box<dyn Bank>, result: Result<Step, BankError>, cx: &mut Context<Self>) {
         match job {
-            Job::Connect => self.connect_step_done(handle, result, cx),
+            Job::Connect(serial) => self.connect_step_done(serial, handle, result, cx),
             Job::Fetch(id) => self.run_step_done(id, handle, result, cx),
         }
     }
 
-    fn connect_step_done(&mut self, handle: Box<dyn Bank>, result: Result<Step, BankError>, cx: &mut Context<Self>) {
+    fn connect_step_done(
+        &mut self,
+        dialog: u64,
+        handle: Box<dyn Bank>,
+        result: Result<Step, BankError>,
+        cx: &mut Context<Self>,
+    ) {
         // Only the dialog that sent the step waits for it: one closed meanwhile, or a new one, does not.
-        let waiting = self.banks.connect.as_ref().is_some_and(|d| {
-            d.handle.is_none() && d.connection.is_none() && (d.busy || d.approval.as_ref().is_some_and(|a| a.busy))
-        });
-        if !waiting {
+        if self.banks.connect_dialog(dialog).is_none() {
             return Self::end_quietly(handle, None, cx);
         }
         match result {
             Err(e) => self.connect_failed(&Failure::Bank(e), Some(handle), cx),
             Ok(Step::Approval(approval)) => {
                 let serial = self.next_serial();
-                let view = Self::approval_view(Job::Connect, &approval, serial, cx);
-                if let Some(d) = &mut self.banks.connect {
+                let view = Self::approval_view(Job::Connect(dialog), &approval, serial, cx);
+                if let Some(d) = self.banks.connect_dialog(dialog) {
                     d.handle = Some(handle);
                     d.busy = false;
                     d.step = ConnectStep::Approval;
                     d.approval = Some(view);
                 }
-                self.after_approval(Job::Connect, cx);
+                self.after_approval(Job::Connect(dialog), cx);
             }
             Ok(Step::Done(Outcome::Opened(accounts))) => self.connect_opened(accounts, handle, cx),
             Ok(Step::Done(_)) => self.connect_failed(&Failure::Bank(BankError::Internal), Some(handle), cx),
@@ -1687,7 +1741,8 @@ impl RestgeldApp {
                     for (order, label) in rest {
                         run.fail(order, label, failure.clone());
                     }
-                    if !in_account {
+                    // A rejected PIN fails the whole access, whichever step the bank refused.
+                    if !in_account || failure == Failure::Bank(BankError::PinRejected) {
                         run.fatal = Some(failure);
                     }
                     return self.run_finish_dialog(cx);
@@ -1763,7 +1818,7 @@ impl RestgeldApp {
                     Self::animate_flicker(job, serial, cx);
                 }
                 let shown = match job {
-                    Job::Connect => true,
+                    Job::Connect(_) => true,
                     Job::Fetch(_) => self.banks.run.as_ref().is_some_and(|r| r.show_dialog),
                 };
                 if shown {
@@ -1939,6 +1994,7 @@ impl RestgeldApp {
         }
         self.banks.confirm_remove = None;
         self.banks.last_failure.remove(&id);
+        self.drop_parked(id);
         self.reload_banks();
         cx.notify();
     }

@@ -1,4 +1,4 @@
-# Spec Delta
+# bank-sync Specification
 
 ## Purpose
 
@@ -6,7 +6,7 @@ Fetches booked transactions and balances from the connected banks into the same 
 reads export files, so new bookings arrive without exporting anything, never twice, and the
 user always sees what a fetch did or why it failed.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Fetch now
 Each connection card SHALL have "Fetch now", which reads the booked transactions of every ticked account of that connection. With two or more connections the screen SHALL also offer "Fetch all", which runs the connections one after another. A connection SHALL run at most one fetch at a time; "Fetch now" SHALL be unavailable while one runs.
@@ -131,6 +131,10 @@ The "Bank connection" settings SHALL offer "Fetch at start", off by default. Whe
 - **WHEN** the fetch at start fails because the bank is unreachable
 - **THEN** the app is fully usable and the connection card shows the failure
 
+#### Scenario: New accounts at start
+- **WHEN** the fetch at start brings bookings of an account restgeld does not know yet
+- **THEN** the known accounts are stored and the import ends; the card says "New accounts waiting" for the unknown one, a notice above every screen says "The fetch at start found new accounts at" the bank and offers "Add", file import and fetches stay possible, and the new-account dialog opens only when the user clicks "Add"; the next fetch of that connection replaces the waiting bookings
+
 ### Requirement: Progress and cancel
 While a fetch runs, its connection card SHALL show the current step (connecting, waiting for approval, fetching account n of m, storing) and "Cancel". The window SHALL keep responding and every screen SHALL stay usable. Cancelling SHALL take effect at the latest when the bank's current answer has arrived, and SHALL end the dialog with the bank.
 
@@ -150,11 +154,15 @@ After a fetch the import results SHALL list one line per fetched account with it
 - **THEN** its result line reads like "214 transactions, 12 new, 202 already present" with the account name
 
 ### Requirement: Atomic per account
-Each account's fetched statements and balance SHALL be stored completely or not at all. A failure for one account SHALL neither undo nor stop the other accounts of that fetch. A fetch that fails or is cancelled SHALL leave everything stored before untouched.
+Each account's fetched statements and balance SHALL be stored completely or not at all. A failure for one account SHALL neither undo nor stop the other accounts of that fetch, unless it ends the bank dialog (the connection fails, an answer has no end, or the bank aborts the dialog): then the accounts not fetched yet SHALL fail with the same reason, and the next fetch SHALL take them. A fetch that fails or is cancelled SHALL leave everything stored before untouched.
 
 #### Scenario: One account fails
 - **WHEN** a fetch covers two accounts and the bank refuses the second
 - **THEN** the first account's new transactions are stored and the second is reported with the reason
+
+#### Scenario: The dialog ends
+- **WHEN** a fetch covers three accounts, the first is stored, and the connection to the bank breaks during the second
+- **THEN** the first account's transactions stay stored, the second and the third fail with the reason that the bank could not be reached, and the next fetch asks for both
 
 ### Requirement: Complete or failed
 A fetch SHALL never report success with fewer bookings than the bank sent. When any part of the bank's answer for an account cannot be read, or the answer does not end within fixed limits of messages and size, that account's fetch SHALL fail, say that the bank's answer could not be read completely, and store nothing of it.

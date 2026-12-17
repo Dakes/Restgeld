@@ -71,6 +71,8 @@ struct Job {
     messages: usize,
     answer_bytes: usize,
     answers: Vec<Vec<u8>>,
+    /// The budget stopped the job: the bank's answer did not end within it.
+    over_budget: bool,
 }
 
 /// Carries messages to one bank address and nowhere else.
@@ -122,6 +124,18 @@ impl BankTransport {
         std::mem::take(&mut self.job().answers)
     }
 
+    /// Whether the job's budget stopped it ([`Refusal::Messages`], [`Refusal::Bytes`]).
+    pub(crate) fn over_budget(&self) -> bool {
+        self.job().over_budget
+    }
+
+    /// Stops the job for its budget.
+    fn over(&self, refusal: Refusal, note: &'static str) -> Refusal {
+        self.job().over_budget = true;
+        self.remark(note);
+        refusal
+    }
+
     /// Starts noting, per message, the segment names and return code numbers (never texts).
     pub(crate) fn trace(&self) {
         *self.trace.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vec::new());
@@ -139,11 +153,12 @@ impl BankTransport {
         }
     }
 
-    /// Notes a text made safe by `debug::masked`, for the detailed error log.
+    /// Notes restgeld's `label` and a text made safe by `debug::masked`, for the detailed error
+    /// log.
     #[cfg(feature = "debug-log")]
-    pub(crate) fn remark_masked(&self, text: &str) {
+    pub(crate) fn remark_masked(&self, label: &str, text: &str) {
         if let Some(lines) = self.trace.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-            lines.push(format!("note: {}", crate::debug::masked(text)));
+            lines.push(format!("note: {label}: {}", crate::debug::masked(text)));
         }
     }
 
@@ -164,12 +179,15 @@ impl BankTransport {
                 return Err(Refusal::Segment(segment.name().to_owned()));
             }
         }
-        let mut job = self.job();
-        if job.messages >= self.limits.messages {
-            return Err(Refusal::Messages(self.limits.messages));
+        {
+            let mut job = self.job();
+            if job.messages < self.limits.messages {
+                job.messages += 1;
+                return Ok(());
+            }
         }
-        job.messages += 1;
-        Ok(())
+        let note = "the bank's answer did not end within the job's budget of messages";
+        Err(self.over(Refusal::Messages(self.limits.messages), note))
     }
 
     fn exchange(&self, url: &str, message: &[u8]) -> Result<Vec<u8>, FinTSError> {
@@ -186,9 +204,17 @@ impl BankTransport {
             // The body of an error page is not ours to pass on.
             return Err(FinTSError::Http { status, message: String::new() });
         }
+        let too_large = || {
+            let note = "the bank's answer is larger than the job's budget of bytes";
+            self.over(Refusal::Bytes(self.limits.answer_bytes), note)
+        };
         // Base64 is a third larger than the answer; twice the budget is room enough.
         let limit = self.limits.answer_bytes.saturating_mul(2) as u64;
-        let mut body = response.body_mut().with_config().limit(limit).read_to_vec().map_err(transport_error)?;
+        let mut body = match response.body_mut().with_config().limit(limit).read_to_vec() {
+            Ok(body) => body,
+            Err(ureq::Error::BodyExceedsLimit(_)) => return Err(too_large().into()),
+            Err(error) => return Err(transport_error(error)),
+        };
         // Some banks wrap the base64 text into lines.
         body.retain(|byte| !byte.is_ascii_whitespace());
         let answer = STANDARD
@@ -196,14 +222,32 @@ impl BankTransport {
             .map_err(|_| FinTSError::transport(TransportKind::Decode, "the bank's answer is not base64"))?;
         self.note("got: ", &answer);
 
-        let mut job = self.job();
-        job.answer_bytes += answer.len();
-        if job.answer_bytes > self.limits.answer_bytes {
-            return Err(Refusal::Bytes(self.limits.answer_bytes).into());
+        {
+            let mut job = self.job();
+            job.answer_bytes += answer.len();
+            if job.answer_bytes <= self.limits.answer_bytes {
+                job.answers.push(answer.clone());
+                return Ok(answer);
+            }
         }
-        job.answers.push(answer.clone());
-        Ok(answer)
+        Err(too_large().into())
     }
+}
+
+/// Whether `segment` has the shape of a `FinTS` segment: a header with number and version, and a
+/// name of `H`, or `D` for the segments of the Deutsche Kreditwirtschaft, then `K` (customer),
+/// `I` (bank) or `N` (envelope), three capitals and an `S` for a parameter segment (`HNHBK`,
+/// `HKCAZ`, `HIRMG`, `HITANS`, `DIKKUS`).
+fn segment_shaped(segment: &wire::Segment<'_>) -> bool {
+    let name = segment.name().as_bytes();
+    let named = (name.len() == 5 || (name.len() == 6 && name[5] == b'S'))
+        && matches!(name[0], b'H' | b'D')
+        && matches!(name[1], b'K' | b'I' | b'N')
+        && name[2..5].iter().all(u8::is_ascii_uppercase);
+    let elements = segment.elements().unwrap_or_default();
+    let header = elements.first().and_then(|header| wire::members(header).ok()).unwrap_or_default();
+    let number = |member: Option<&&[u8]>| member.is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit));
+    named && number(header.get(1)) && number(header.get(2))
 }
 
 /// One message as segment names, with the return code numbers after a feedback segment.
@@ -211,12 +255,12 @@ fn summary(message: &[u8]) -> String {
     let Ok(segments) = wire::segments(message) else { return "(unreadable)".to_owned() };
     let mut parts = Vec::new();
     for segment in segments {
-        // Only what has the shape of a segment name or a return code: a broken answer must not
-        // bring a value of the bank's into the error log.
+        // Only what has the shape of a segment or a return code: a broken answer must not bring
+        // a value of the bank's into the error log.
         let name = segment.name();
-        let named = (1..=6).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
-        let mut part = if named { name.to_owned() } else { "?".to_owned() };
-        if matches!(name, "HIRMG" | "HIRMS") {
+        let shaped = segment_shaped(&segment);
+        let mut part = if shaped { name.to_owned() } else { "?".to_owned() };
+        if shaped && matches!(name, "HIRMG" | "HIRMS") {
             for element in segment.elements().unwrap_or_default().iter().skip(1) {
                 let code = wire::members(element).ok().and_then(|members| members.first().copied()).unwrap_or_default();
                 let code = if code.len() == 4 && code.iter().all(u8::is_ascii_digit) { code } else { b"?" };
@@ -296,11 +340,15 @@ pub(crate) mod tests {
 
     const INIT: &[u8] = b"HNHBK:1:3+000000000070+300+0+1'HKIDN:2:2+280:12345678+9999999999+0+0'HNHBS:3:1+1'";
 
+    /// Makes the answer to a message from the message and the number of requests before it.
+    pub(crate) type Script = Arc<dyn Fn(&[u8], usize) -> Vec<u8> + Send + Sync>;
+
     /// What the test bank answers to every request.
     #[derive(Clone)]
     pub(crate) enum Reply {
         Answer(Vec<u8>),
         Redirect,
+        Script(Script),
     }
 
     /// A local HTTPS server with a certificate made for the test. Returns its address, the
@@ -336,10 +384,15 @@ pub(crate) mod tests {
     fn serve(mut stream: TcpStream, mut tls: rustls::ServerConnection, reply: &Reply, seen: &AtomicUsize) {
         let mut stream = rustls::Stream::new(&mut tls, &mut stream);
         // One connection may carry several requests.
-        while read_request(&mut stream).is_some() {
-            seen.fetch_add(1, Ordering::SeqCst);
-            let response = match reply {
-                Reply::Answer(answer) => {
+        while let Some(request) = read_request(&mut stream) {
+            let before = seen.fetch_add(1, Ordering::SeqCst);
+            let answer = match reply {
+                Reply::Answer(answer) => Some(answer.clone()),
+                Reply::Script(script) => Some(script(&STANDARD.decode(request).unwrap(), before)),
+                Reply::Redirect => None,
+            };
+            let response = match answer {
+                Some(answer) => {
                     // Wrapped into lines, as some banks do.
                     let body = STANDARD.encode(answer);
                     let lines: Vec<&str> =
@@ -347,10 +400,8 @@ pub(crate) mod tests {
                     let body = lines.join("\r\n");
                     format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
                 }
-                Reply::Redirect => {
-                    "HTTP/1.1 302 Found\r\nLocation: https://localhost:1/elsewhere\r\nContent-Length: 0\r\n\r\n"
-                        .to_owned()
-                }
+                None => "HTTP/1.1 302 Found\r\nLocation: https://localhost:1/elsewhere\r\nContent-Length: 0\r\n\r\n"
+                    .to_owned(),
             };
             if stream.write_all(response.as_bytes()).is_err() {
                 break;
@@ -358,8 +409,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Reads one HTTP request with its body; `None` when the client closed the connection.
-    fn read_request(stream: &mut impl Read) -> Option<()> {
+    /// Reads one HTTP request and returns its body; `None` when the client closed the connection.
+    fn read_request(stream: &mut impl Read) -> Option<Vec<u8>> {
         let mut request = Vec::new();
         let mut byte = [0u8];
         while !request.ends_with(b"\r\n\r\n") {
@@ -372,7 +423,7 @@ pub(crate) mod tests {
         let length: usize = head.lines().find_map(|line| line.strip_prefix("content-length:"))?.trim().parse().ok()?;
         let mut body = vec![0u8; length];
         stream.read_exact(&mut body).ok()?;
-        Some(())
+        Some(body)
     }
 
     pub(crate) fn trusting(url: &str, certificate: &[u8], limits: Limits) -> BankTransport {
@@ -390,6 +441,11 @@ pub(crate) mod tests {
             "HNHBK, HIRMG 3060 0010, HIRMS 9942, HIRMS ?, ?, HNHBS",
             "texts, a code that is no code and a name that is no segment name stay out"
         );
+        // A stray quote in a text makes the rest of it a segment of its own: a short word in
+        // capitals of the bank's is no segment name, nor is one without number and version.
+        let broken = b"HNHBK:1:3+1'HIRMS:2:2:3+3040::Frau O'BRIEN:3:1'ERIKA+x'MUSTER:2:1'DIKKUS:4:1:3+1'\
+            HITANS:5:7:4+1'HIRMS+9010::x'HKXX9:6:1+1'HIRMS:7:2:3+0020::y:'HNHBS:8:1+1'";
+        assert_eq!(super::summary(broken), "HNHBK, HIRMS 3040, ?, ?, ?, DIKKUS, HITANS, ?, ?, HIRMS 0020, HNHBS");
         assert_eq!(super::summary(b"\xff\xfe"), "(unreadable)");
     }
 
@@ -471,18 +527,31 @@ pub(crate) mod tests {
         let answer = b"HNHBK:1:3+1'HNHBS:2:1+1'".to_vec();
         let (url, certificate, requests) = bank(Reply::Answer(answer.clone()));
         let transport = trusting(&url, &certificate, Limits { messages: 2, answer_bytes: 1024 });
+        transport.trace();
         block_on(transport.send(&url, INIT)).unwrap();
         block_on(transport.send(&url, INIT)).unwrap();
+        assert!(!transport.over_budget());
         let message = refusal(block_on(transport.send(&url, INIT)));
         assert_eq!(message, Refusal::Messages(2).to_string());
         assert_eq!(requests.load(Ordering::SeqCst), 2);
+        assert!(transport.over_budget());
+        let note = "note: the bank's answer did not end within the job's budget of messages";
+        assert!(transport.take_trace().iter().any(|line| line == note));
         // A new job has a new budget.
         transport.begin_job();
+        assert!(!transport.over_budget());
         block_on(transport.send(&url, INIT)).unwrap();
 
         let small = trusting(&url, &certificate, Limits { messages: 9, answer_bytes: answer.len() + 1 });
         block_on(small.send(&url, INIT)).unwrap();
         let message = refusal(block_on(small.send(&url, INIT)));
         assert_eq!(message, Refusal::Bytes(answer.len() + 1).to_string());
+        assert!(small.over_budget());
+        // One answer far over the budget is not read to its end.
+        let tiny = trusting(&url, &certificate, Limits { messages: 9, answer_bytes: 4 });
+        let message = refusal(block_on(tiny.send(&url, INIT)));
+        assert_eq!(message, Refusal::Bytes(4).to_string());
+        assert!(tiny.over_budget());
+        assert_eq!(tiny.take_answers(), Vec::<Vec<u8>>::new());
     }
 }

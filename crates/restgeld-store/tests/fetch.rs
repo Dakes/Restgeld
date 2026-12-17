@@ -3,7 +3,14 @@
 
 use chrono::NaiveDate;
 use restgeld_core::{AccountId, AccountKind, Currency, Money, TransactionData};
-use restgeld_store::{FETCH_MARKER, FetchFormat, ImportBatch, ImportCounts, NewAccount, Store, StoreError};
+use restgeld_store::{
+    ConnectionId, FETCH_MARKER, FetchFormat, ImportBatch, ImportCounts, NewAccount, ReportedAccount, Store, StoreError,
+    ledger::AccountFetch,
+};
+
+const IBAN: &str = "DE00123456780000000001";
+const OTHER_IBAN: &str = "DE00123456780000000002";
+const AT: &str = "2026-12-15T08:00:00";
 
 fn tx(month: u32, day: u32, cents: i64, name: &str) -> TransactionData {
     let date = NaiveDate::from_ymd_opt(2026, month, day).unwrap();
@@ -18,17 +25,33 @@ fn tx(month: u32, day: u32, cents: i64, name: &str) -> TransactionData {
     }
 }
 
-fn store() -> (Store, AccountId) {
-    let store = Store::open_in_memory().unwrap();
+fn account(store: &Store, identifier: &str) -> AccountId {
     let new = NewAccount {
-        identifier: "DE00123456780000000001".into(),
+        identifier: identifier.into(),
         name: "Giro".into(),
         kind: AccountKind::Checking,
         settlement_account: None,
         currency: Currency::EUR,
     };
-    let account = store.create_account(&new).unwrap().id;
+    store.create_account(&new).unwrap().id
+}
+
+fn reported(identifier: &str) -> ReportedAccount {
+    ReportedAccount { identifier: identifier.into(), product_name: None, format: Some(FetchFormat::Camt) }
+}
+
+/// The account, and a bank connection that lists it ticked.
+fn store() -> (Store, AccountId) {
+    let mut store = Store::open_in_memory().unwrap();
+    let account = account(&store, IBAN);
+    let connection = store.add_connection("12345678", "Musterbank eG", "mustermann").unwrap();
+    store.report_accounts(connection, &[reported(IBAN)]).unwrap();
+    store.select_account(connection, IBAN, true).unwrap();
     (store, account)
+}
+
+fn connection(store: &Store) -> ConnectionId {
+    store.connections().unwrap()[0].id
 }
 
 fn batch(transactions: &[TransactionData]) -> ImportBatch<'_> {
@@ -39,8 +62,76 @@ fn file(store: &mut Store, account: AccountId, transactions: &[TransactionData])
     store.import_batch(account, &batch(transactions)).unwrap()
 }
 
+/// The first connection's fetch of the account, noted at `at`.
+fn fetch_at(
+    store: &mut Store,
+    account: AccountId,
+    format: FetchFormat,
+    transactions: &[TransactionData],
+    at: &str,
+) -> Result<ImportCounts, StoreError> {
+    let noted = AccountFetch { format, connection: connection(store), identifier: IBAN, at };
+    store.import_fetch(account, &noted, &batch(transactions))
+}
+
+fn try_fetch(
+    store: &mut Store,
+    account: AccountId,
+    format: FetchFormat,
+    transactions: &[TransactionData],
+) -> Result<ImportCounts, StoreError> {
+    fetch_at(store, account, format, transactions, AT)
+}
+
 fn fetch(store: &mut Store, account: AccountId, format: FetchFormat, transactions: &[TransactionData]) -> ImportCounts {
-    store.import_fetch(account, format, &batch(transactions)).unwrap()
+    try_fetch(store, account, format, transactions).unwrap()
+}
+
+/// When the connection last fetched the account, as it lists it.
+fn last_fetch(store: &Store, connection: ConnectionId, identifier: &str) -> (bool, Option<String>) {
+    let listed = store.connection_accounts(connection).unwrap();
+    let account = listed.into_iter().find(|a| a.identifier == identifier).unwrap();
+    (account.selected, account.last_fetch_at)
+}
+
+// bank-sync: Fetch period, Atomic per account: the next fetch counts from the last one that was
+// stored, so the fetch is noted with its bookings, or not at all.
+#[test]
+fn a_fetch_is_noted_with_its_bookings_or_not_at_all() {
+    let (mut store, account) = store();
+    let first = connection(&store);
+    assert_eq!(last_fetch(&store, first, IBAN), (true, None));
+    fetch_at(&mut store, account, FetchFormat::Camt, &[tx(12, 1, -100, "A")], "2026-12-01T08:00:00").unwrap();
+    assert_eq!(last_fetch(&store, first, IBAN), (true, Some("2026-12-01T08:00:00".into())));
+    let refused = fetch_at(&mut store, account, FetchFormat::Mt940, &[tx(12, 2, -200, "B")], AT);
+    assert!(matches!(refused, Err(StoreError::FormatFixed)));
+    assert_eq!(last_fetch(&store, first, IBAN), (true, Some("2026-12-01T08:00:00".into())), "nothing noted");
+}
+
+// bank-sync: Either fetch or files for MT940 accounts / Start over from the bank: a deleted
+// account is unticked in every connection and fetched as at first when ticked again.
+#[test]
+fn deleting_an_account_unticks_it_and_forgets_its_fetches() {
+    let (mut store, account) = store();
+    let first = connection(&store);
+    fetch(&mut store, account, FetchFormat::Camt, &[tx(12, 1, -100, "A")]);
+    // A second login lists the same account, written with spaces, and another one.
+    let spaced = "DE00 1234 5678 0000 0000 01";
+    let second = store.add_connection("12345678", "Musterbank eG", "musterfrau").unwrap();
+    store.report_accounts(second, &[reported(spaced), reported(OTHER_IBAN)]).unwrap();
+    let other = self::account(&store, OTHER_IBAN);
+    for (id, identifier, fetched) in [(account, spaced, IBAN), (other, OTHER_IBAN, OTHER_IBAN)] {
+        store.select_account(second, identifier, true).unwrap();
+        let noted = AccountFetch { format: FetchFormat::Camt, connection: second, identifier, at: AT };
+        store.import_fetch(id, &noted, &batch(&[tx(12, 2, -200, fetched)])).unwrap();
+    }
+    assert_eq!(last_fetch(&store, second, spaced), (true, Some(AT.into())));
+
+    store.delete_account(account).unwrap();
+    assert_eq!(last_fetch(&store, first, IBAN), (false, None));
+    assert_eq!(last_fetch(&store, second, spaced), (false, None));
+    assert_eq!(last_fetch(&store, second, OTHER_IBAN), (true, Some(AT.into())), "the other account stays");
+    assert_eq!(store.connection_accounts(first).unwrap().len(), 1, "the bank still reports it");
 }
 
 // bank-sync: No duplicates across fetch and file / Two identical coffees in two parts.
@@ -119,7 +210,7 @@ fn failing_document_stores_nothing_of_the_account() {
     let (mut store, account) = store();
     fetch(&mut store, account, FetchFormat::Camt, &[tx(3, 1, -100, "A")]);
     // A fetch in another format is refused as a whole: neither bookings nor the format change.
-    let refused = store.import_fetch(account, FetchFormat::Mt940, &batch(&[tx(3, 2, -200, "B")]));
+    let refused = try_fetch(&mut store, account, FetchFormat::Mt940, &[tx(3, 2, -200, "B")]);
     assert!(matches!(refused, Err(StoreError::FormatFixed)));
     assert_eq!(store.transactions(Some(account)).unwrap().len(), 1);
     assert_eq!(store.fetched_as(account).unwrap(), Some(FetchFormat::Camt));
@@ -133,7 +224,7 @@ fn format_is_fixed_at_first_fetch() {
     fetch(&mut store, account, FetchFormat::Mt940, &[tx(3, 1, -100, "A")]);
     assert_eq!(store.fetched_as(account).unwrap(), Some(FetchFormat::Mt940));
     // Later the bank offers CAMT as well: the account stays MT940.
-    let camt = store.import_fetch(account, FetchFormat::Camt, &batch(&[tx(3, 2, -200, "B")]));
+    let camt = try_fetch(&mut store, account, FetchFormat::Camt, &[tx(3, 2, -200, "B")]);
     assert!(matches!(camt, Err(StoreError::FormatFixed)));
     fetch(&mut store, account, FetchFormat::Mt940, &[tx(3, 2, -200, "B")]);
     assert_eq!(store.fetched_as(account).unwrap(), Some(FetchFormat::Mt940));
@@ -177,7 +268,7 @@ fn account_with_file_bookings_is_unavailable_for_mt940() {
     assert!(!store.has_file_bookings(account).unwrap());
     file(&mut store, account, &[tx(3, 1, -100, "A")]);
     assert!(store.has_file_bookings(account).unwrap());
-    let refused = store.import_fetch(account, FetchFormat::Mt940, &batch(&[tx(3, 1, -100, "A")]));
+    let refused = try_fetch(&mut store, account, FetchFormat::Mt940, &[tx(3, 1, -100, "A")]);
     assert!(matches!(refused, Err(StoreError::HasFileBookings)));
     assert_eq!(store.fetched_as(account).unwrap(), None, "the refused fetch fixed no format");
 
