@@ -451,6 +451,31 @@ rejected: it needs user namespaces and hides the host's Vulkan drivers behind it
 system; patching the binary reuses the wrapper that already works for the build from source.
 Alternative "a binary cache" rejected: a service to run and pay for.
 
+### D16 Detection over long histories
+
+A first fetch brings everything the bank keeps, two years and more, where file imports often
+held one. The maintainer's first live fetch showed what that does. A salary with two raises,
+amounts that differ by a few euros within each level, and bonuses was no series over 24
+months, but one over 18 or 12. The rule for occasional deviations wants 3/4 of all
+occurrences near today's level, and the earlier level fails that.
+
+When the whole history of a counterparty is no series, its last 12 months are judged alone by
+the same rules (recurrence-detection: Long histories). The whole history still wins wherever it
+is a series, so no series loses members it has today.
+
+Alternatives rejected:
+- Two complete detections, over everything and over the last year, merged. Each would give a
+  series per counterparty, and the merge would have to pick one of two keys, member lists and
+  decisions.
+- Judging the occasional-deviations share on the last 12 occurrences only. It fixed this case,
+  but in a probe with 20 random histories of an hourly wage it changed which ones happen to pass:
+  it moves the boundary instead of addressing it.
+
+Fifteen invented histories cover the rule (`detect/tests_income.rs`): ten years with yearly
+raises, 13th salary and holiday pay, a pension, biweekly pay, part time, refunds, a new
+employer, gaps and payday moves, a salary that stopped, and freelance invoices. A salary whose
+amount varies every month (hourly wage, small job) has no rule yet: it is found only by chance.
+
 ## Risks / Trade-offs
 
 Findings of the source review of `fints-client` 0.3.0 (2026-12-15; all non-test code on the
