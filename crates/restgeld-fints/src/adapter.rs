@@ -120,6 +120,18 @@ impl FintsBank {
         }
     }
 
+    /// The library's answer to a fetch step, or what restgeld still makes of its failure.
+    fn fetch_step(
+        &mut self,
+        step: Result<jobs::Step<Statement>, FinTSError>,
+        format: Format,
+    ) -> Result<Step, BankError> {
+        match step {
+            Ok(step) => self.fetched(step, format),
+            Err(error) => Err(failed(&self.transport, error)),
+        }
+    }
+
     fn fetched(&mut self, step: jobs::Step<Statement>, format: Format) -> Result<Step, BankError> {
         match step {
             jobs::Step::Done(done) => {
@@ -160,20 +172,19 @@ impl FintsBank {
                     Some(tan) => block_on(dialog.submit_tan($resume, tan)),
                     None => block_on(dialog.poll($resume)),
                 }
-                .map_err(bank_error)
             };
         }
         match waiting {
             Waiting::Open(resume) => {
-                let step = go_on!(resume)?;
+                let step = go_on!(resume).map_err(|error| failed(&self.transport, error))?;
                 self.opened(step)
             }
             Waiting::Fetch(resume, format) => {
-                let step = go_on!(resume)?;
-                self.fetched(step, format)
+                let step = go_on!(resume);
+                self.fetch_step(step, format)
             }
             Waiting::Balance(resume) => {
-                let step = go_on!(resume)?;
+                let step = go_on!(resume).map_err(|error| failed(&self.transport, error))?;
                 self.balanced(step)
             }
         }
@@ -210,7 +221,8 @@ pub fn session_with_method(session: &str, id: &str) -> Option<String> {
 impl Bank for FintsBank {
     fn methods(&mut self) -> Result<Vec<Method>, BankError> {
         self.transport.begin_job();
-        let done = block_on(jobs::synchronise(&self.client, &self.credentials, &self.state)).map_err(bank_error)?;
+        let done = block_on(jobs::synchronise(&self.client, &self.credentials, &self.state))
+            .map_err(|error| failed(&self.transport, error))?;
         self.state = done.value;
         Ok(allowed_methods(&self.state))
     }
@@ -221,7 +233,8 @@ impl Bank for FintsBank {
 
     fn open(&mut self) -> Result<Step, BankError> {
         self.transport.begin_job();
-        let (dialog, step) = block_on(jobs::open(&self.client, &self.credentials, &self.state)).map_err(bank_error)?;
+        let (dialog, step) = block_on(jobs::open(&self.client, &self.credentials, &self.state))
+            .map_err(|error| failed(&self.transport, error))?;
         self.dialog = Some(dialog);
         self.opened(step)
     }
@@ -236,14 +249,15 @@ impl Bank for FintsBank {
             Format::Mt940 => jobs::Format::Mt940,
         };
         self.transport.begin_job();
-        let step = block_on(jobs::transactions(self.dialog()?, &target, range, wanted)).map_err(bank_error)?;
-        self.fetched(step, format)
+        let step = block_on(jobs::transactions(self.dialog()?, &target, range, wanted));
+        self.fetch_step(step, format)
     }
 
     fn balance(&mut self, account: &BankAccount) -> Result<Step, BankError> {
         let target = self.account(account)?;
         self.transport.begin_job();
-        let step = block_on(jobs::balance(self.dialog()?, &target)).map_err(bank_error)?;
+        let transport = self.transport.clone();
+        let step = block_on(jobs::balance(self.dialog()?, &target)).map_err(|error| failed(&transport, error))?;
         self.balanced(step)
     }
 
@@ -401,6 +415,35 @@ fn approval(challenge: &TanChallenge) -> Approval {
         }
     }
 }
+
+/// [`bank_error`], with the library's own text, masked, in the detailed error log.
+fn failed(transport: &BankTransport, error: FinTSError) -> BankError {
+    note_library_text(transport, &error);
+    bank_error(error)
+}
+
+/// Notes the library's own error text in the detailed error log, masked. A bank's refusal is
+/// left out: its text can name the account holder, and its codes are in the messages already.
+#[cfg(feature = "debug-log")]
+fn note_library_text(transport: &BankTransport, error: &FinTSError) {
+    let text = match error {
+        FinTSError::Parse(text)
+        | FinTSError::Serialize(text)
+        | FinTSError::Dialog(text)
+        | FinTSError::Internal(text)
+        | FinTSError::InvalidResponse(text)
+        | FinTSError::Mt940(text)
+        | FinTSError::Camt(text)
+        | FinTSError::Pain002(text)
+        | FinTSError::Pain001(text) => text.as_str(),
+        FinTSError::Transport { message, .. } | FinTSError::Http { message, .. } => message.as_str(),
+        _ => return,
+    };
+    transport.remark_masked(&format!("library error ({}): {text}", library_error_kind(error)));
+}
+
+#[cfg(not(feature = "debug-log"))]
+fn note_library_text(_: &BankTransport, _: &FinTSError) {}
 
 /// The library's error in our terms. Only `Bank::message` and `ApprovalRejected::message` carry
 /// text from the bank, for the UI.

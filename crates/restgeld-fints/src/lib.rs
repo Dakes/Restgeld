@@ -12,6 +12,8 @@ use std::{
 mod adapter;
 mod bank;
 pub mod check;
+#[cfg(feature = "debug-log")]
+pub mod debug;
 pub mod directory;
 pub mod flicker;
 mod product_number;

@@ -34,6 +34,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # The detailed error log of development builds, and its tests that nothing personal
+      # gets in (add-fints-sync, design D11).
+      - run: cargo clippy --workspace --all-targets --features debug-log -- -D warnings
+      - run: cargo test -p restgeld-fints -p restgeld --features debug-log -- debug error_log
 
   windows-check:
     # Catches Windows breakage on every push; release.yml builds restgeld.exe (design D13).

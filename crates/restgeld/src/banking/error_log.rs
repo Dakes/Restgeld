@@ -20,9 +20,10 @@ impl ErrorLog {
     pub fn new(what: &str, blz: &str) -> Self {
         let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
         let (version, os, arch) = (env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+        let build = if cfg!(feature = "debug-log") { ", debug-log build" } else { "" };
         Self {
             lines: vec![
-                format!("restgeld {version} ({os} {arch}), {what}, bank code {}, {now}", digits(blz)),
+                format!("restgeld {version} ({os} {arch}{build}), {what}, bank code {}, {now}", digits(blz)),
                 "This log holds no names, account numbers, amounts, texts of the bank or login data.".to_owned(),
             ],
         }
@@ -158,6 +159,35 @@ pub fn failure_line(failure: &Failure) -> String {
     }
 }
 
+/// What restgeld's own parser says about each fetched CAMT document, its texts masked (feature
+/// `debug-log`).
+#[cfg(feature = "debug-log")]
+pub fn camt_detail(booked: &[Vec<u8>], pending: &[Vec<u8>]) -> Vec<String> {
+    use restgeld_fints::debug::masked;
+    let mut lines = Vec::new();
+    for (kind, documents) in [("booked", booked), ("pending", pending)] {
+        for (index, document) in documents.iter().enumerate() {
+            let mut inputs = restgeld_camt::Inputs::default();
+            restgeld_camt::add_bytes(&mut inputs, format!("{kind}-{index}"), document);
+            let said = match (inputs.failures.first(), inputs.documents.first()) {
+                (Some(failure), _) => format!("not read: {}", masked(&failure.error)),
+                (None, Some(read)) => match &read.result {
+                    Ok(statements) => format!(
+                        "{} statements, {} bookings, {} pending left out",
+                        statements.len(),
+                        statements.iter().map(|s| s.transactions.len()).sum::<usize>(),
+                        statements.iter().map(|s| s.skipped_pending).sum::<usize>()
+                    ),
+                    Err(error) => format!("does not parse: {}", masked(&error.to_string())),
+                },
+                (None, None) => "nothing read".to_owned(),
+            };
+            lines.push(format!("  {kind} CAMT document {}: {said}", index + 1));
+        }
+    }
+    lines
+}
+
 /// Digits only: a bank code, return code or method number as the bank sent it can hold anything.
 fn digits(text: &str) -> String {
     if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) { text.to_owned() } else { "?".to_owned() }
@@ -195,6 +225,39 @@ mod tests {
         }
         for secret in ["Erika", "Mustermann", "pushTAN", "gesperrt", "falsch", "freigeben"] {
             assert!(!text.contains(secret), "{secret:?} in\n{text}");
+        }
+    }
+
+    // bank-sync: Error log / Nothing personal in the log (the detailed log of development builds)
+    #[cfg(feature = "debug-log")]
+    #[test]
+    fn the_detailed_log_names_the_parsers_complaint_without_values() {
+        let good = crate::demo::camt_document(
+            "DE00123456780000000001",
+            &[restgeld_core::TransactionData {
+                booking_date: chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
+                amount: restgeld_core::Money::from_cents(-8_500),
+                currency: "EUR".into(),
+                counterparty_name: Some("Erika Mustermann".into()),
+                ..restgeld_core::TransactionData::default()
+            }],
+            None,
+            "BOOK",
+        );
+        let text = String::from_utf8(good.clone()).unwrap();
+        let bad_amount = text.replacen("85.00", "85,00 Erika", 1).into_bytes();
+        let not_xml = text.replacen("</Document>", "<Nm>Erika Mustermann", 1).into_bytes();
+        let lines = super::camt_detail(&[good, bad_amount, not_xml], &[]);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0], "  booked CAMT document 1: 1 statements, 1 bookings, 0 pending left out");
+        assert!(
+            lines[1].ends_with("document 2: does not parse: malformed statement: entry 1: invalid amount \"9+,9+_a+\"")
+        );
+        assert!(lines[2].contains("document 3: does not parse: not XML"), "{lines:?}");
+        for line in &lines {
+            for secret in ["Erika", "Mustermann", "85", "DE00"] {
+                assert!(!line.contains(secret), "{secret:?} in {line}");
+            }
         }
     }
 }

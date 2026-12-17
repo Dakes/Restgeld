@@ -1335,7 +1335,12 @@ impl RestgeldApp {
             match fetched {
                 Fetched::Camt { booked, pending } => {
                     let sha = restgeld_store::digest(booked.iter().chain(&pending).map(Vec::as_slice));
-                    camt_statement(&identifier, &booked, &pending).map(|s| (s, sha))
+                    let read = camt_statement(&identifier, &booked, &pending).map(|s| (s, sha));
+                    #[cfg(feature = "debug-log")]
+                    let detail = if read.is_err() { error_log::camt_detail(&booked, &pending) } else { Vec::new() };
+                    #[cfg(not(feature = "debug-log"))]
+                    let detail = Vec::new();
+                    (read, detail)
                 }
                 Fetched::Mt940 { booked, pending } => {
                     let prints: Vec<String> =
@@ -1346,24 +1351,34 @@ impl RestgeldApp {
                     statement.created = Some(format!("{today}T00:00:00"));
                     statement.transactions = booked;
                     statement.skipped_pending = pending;
-                    Ok((statement, sha))
+                    (Ok((statement, sha)), Vec::new())
                 }
             }
         });
         let id = run.connection;
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| this.run_read(id, result, cx));
+            let (result, detail) = task.await;
+            let _ = this.update(cx, |this, cx| this.run_read(id, result, detail, cx));
         })
         .detach();
     }
 
-    fn run_read(&mut self, id: ConnectionId, result: Result<(Statement, String), Failure>, cx: &mut Context<Self>) {
+    /// `detail`: what the detailed error log (feature `debug-log`) says about a failed read.
+    fn run_read(
+        &mut self,
+        id: ConnectionId,
+        result: Result<(Statement, String), Failure>,
+        detail: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(run) = self.banks.run.as_mut().filter(|r| r.connection == id) else { return };
         let Some((planned, _)) = run.current.take() else { return };
         match result {
             Err(failure) => {
                 run.log.note(format!("account {}: the statements could not be read", planned.order + 1));
+                for line in detail {
+                    run.log.note(line);
+                }
                 run.fail(planned.order, planned.label, failure);
                 self.run_next_account(cx);
             }

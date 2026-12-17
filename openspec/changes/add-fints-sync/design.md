@@ -348,6 +348,19 @@ screen and nothing in the terminal. It is built from kinds, counts and codes, ne
 After a failure the log goes to the terminal as a warning, and the card or the connect dialog
 offers "Copy error log". It lives for the session only.
 
+For development the cargo feature `debug-log` (off by default, never in a release) adds three
+things to the log:
+- every segment of every message, each value replaced by its shape ("Erika 1234,56" becomes
+  "a+ 9+,9+"), so neither names, amounts nor lengths remain; `HKIDN`, `HNSHK`, `HNVSK`, `HNSHA`
+  and `HKVVB` (login name, PIN, TAN, product number) are hidden whole;
+- the outline of every CAMT document: element paths with counts and shapes, the namespace,
+  currency codes and status codes;
+- the library's and restgeld's parser error texts, with quoted values, capitalised words and
+  long numbers shaped.
+
+The bank's refusal texts stay out in this mode too. CI runs clippy and these privacy tests with
+the feature.
+
 The PIN is held in a zeroizing wrapper on our side. The library keeps its own copy for the
 lifetime of a dialog and does not zeroize it; dialogs last seconds to minutes.
 

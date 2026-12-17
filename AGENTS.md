@@ -84,6 +84,10 @@ specs, tests, and README and CHANGELOG when users see it.
   from the git-ignored `data/fints/product-registration.txt`. It never goes into a tracked file,
   test, fixture, log, doc or commit message, and there is no way to enter one at run time. Tests
   use invented numbers.
+- The error log of a connect or fetch (`banking::error_log`) is built from kinds, counts and
+  codes, never from a text of the bank or the library. For more detail while developing, build
+  with `--features debug-log`: values are shaped (`restgeld_fints::debug`), and the feature is
+  never on in a release.
 
 **Dependencies**
 

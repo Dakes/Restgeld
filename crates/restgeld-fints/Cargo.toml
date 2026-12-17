@@ -21,6 +21,13 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # FinTS messages travel as base64.
 base64 = "0.22"
 thiserror.workspace = true
+# The outline of CAMT documents in the detailed error log; the same parser as restgeld-camt.
+roxmltree = { version = "0.21", optional = true }
+
+[features]
+# A detailed error log for development (segments and CAMT outlines with every value shaped).
+# Never in a release: no build script or workflow switches it on.
+debug-log = ["dep:roxmltree"]
 
 [dev-dependencies]
 # For examples/check_bank.rs: counts as restgeld's own parser reads them, and a PIN prompt

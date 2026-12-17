@@ -29,6 +29,11 @@ chrono.workspace = true
 # version and formats GPUI already decodes with.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 
+[features]
+# The detailed error log for development (add-fints-sync, design D11): never in a release.
+# `cargo run -p restgeld --features debug-log`
+debug-log = ["restgeld-fints/debug-log"]
+
 [build-dependencies]
 embed-resource.workspace = true
 

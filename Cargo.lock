@@ -5143,6 +5143,7 @@ dependencies = [
  "rcgen",
  "restgeld-camt",
  "restgeld-core",
+ "roxmltree",
  "rpassword",
  "rustls",
  "serde_json",
