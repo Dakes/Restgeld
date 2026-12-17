@@ -185,6 +185,21 @@ A failed connect or fetch SHALL name its cause in the UI language: bank not reac
 - **WHEN** the bank refuses with a return code the app has no own text for
 - **THEN** the card shows the bank's message and its return code
 
+### Requirement: Error log
+After a failed or partly failed connect or fetch, the connect dialog or the connection card SHALL offer "Copy error log", and the log SHALL go to the terminal as a warning. It SHALL hold, per step, what restgeld asked, the bank's messages as segment names and return code numbers, and how the step ended, plus the app version and the bank code. It SHALL hold no login name, PIN, TAN, name, IBAN, account number, amount or text of the bank.
+
+#### Scenario: Copy after a failed fetch
+- **WHEN** a fetch of two accounts fails for the second
+- **THEN** the card offers "Copy error log", and the copied log names the steps of both accounts, the bank's return code of the refusal and the import counts of the first
+
+#### Scenario: Copy after a failed connect
+- **WHEN** connecting a bank fails
+- **THEN** the dialog offers "Copy error log" below the reason
+
+#### Scenario: Nothing personal in the log
+- **WHEN** the bank's refusal names the account holder
+- **THEN** the log holds the refusal's return code but neither that text nor the login name, PIN, IBANs or account names
+
 ### Requirement: Dialogs are ended
 Every dialog the app opens with a bank SHALL be ended with the bank, also after a failure or a cancel, as far as the bank still answers. A failing end SHALL not turn a successful fetch into a failed one.
 

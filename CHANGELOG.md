@@ -8,7 +8,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Bank connections over FinTS for banks in Germany: pick the bank from the list or search by
-  name or bank code (any part of either, small typos forgiven), log in, pick the accounts, then "Fetch now" (or "Fetch all") fetches new bookings without any
+  name or bank code (any part of either, small typos forgiven), log in, pick the accounts, then
+  "Fetch now" (or "Fetch all") fetches new bookings without any
   export. Approval in the banking app, typed TAN, photoTAN/QR pictures and the chipTAN flicker
   code; several banks and several logins per bank. The first fetch takes everything the bank
   keeps, later ones overlap by two weeks; nothing is stored twice, also not together with export
@@ -19,6 +20,9 @@ versions follow [Semantic Versioning](https://semver.org/).
   with Mozilla's root certificates compiled in, and only reads. Builds from source without a
   FinTS registration say so and keep file import.
 - `--demo` has an invented "Musterbank" to try every step without a bank.
+- When connecting or fetching fails, "Copy error log" puts the steps and the bank's return codes
+  on the clipboard, to pass on with a bug report; the same log goes to the terminal. It holds no
+  names, account numbers, amounts, texts of the bank or login data.
 
 ## [0.1.0] - 2026-12-13
 

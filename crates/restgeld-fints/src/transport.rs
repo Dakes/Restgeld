@@ -194,12 +194,17 @@ fn summary(message: &[u8]) -> String {
     let Ok(segments) = wire::segments(message) else { return "(unreadable)".to_owned() };
     let mut parts = Vec::new();
     for segment in segments {
-        let mut part = segment.name().to_owned();
-        if matches!(segment.name(), "HIRMG" | "HIRMS") {
+        // Only what has the shape of a segment name or a return code: a broken answer must not
+        // bring a value of the bank's into the error log.
+        let name = segment.name();
+        let named = (1..=6).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+        let mut part = if named { name.to_owned() } else { "?".to_owned() };
+        if matches!(name, "HIRMG" | "HIRMS") {
             for element in segment.elements().unwrap_or_default().iter().skip(1) {
-                let code = wire::members(element).ok().and_then(|members| members.first().copied());
+                let code = wire::members(element).ok().and_then(|members| members.first().copied()).unwrap_or_default();
+                let code = if code.len() == 4 && code.iter().all(u8::is_ascii_digit) { code } else { b"?" };
                 part.push(' ');
-                part.push_str(&String::from_utf8_lossy(code.unwrap_or_default()));
+                part.push_str(&String::from_utf8_lossy(code));
             }
         }
         parts.push(part);
@@ -356,6 +361,19 @@ pub(crate) mod tests {
     pub(crate) fn trusting(url: &str, certificate: &[u8], limits: Limits) -> BankTransport {
         let roots = RootCerts::Specific(Arc::new(vec![Certificate::from_der(certificate).to_owned()]));
         BankTransport::with(url, roots, limits).unwrap()
+    }
+
+    // bank-sync: Error log / Nothing personal in the log
+    #[test]
+    fn trace_holds_segment_names_and_code_numbers_only() {
+        let answer = b"HNHBK:1:3+1'HIRMG:2:2+3060::Bitte beachten, Frau Mustermann+0010::Angenommen'\
+            HIRMS:3:2:3+9942::PIN falsch'HIRMS:4:2:3+Erika::Mustermann'Mustermann:5:1+x'HNHBS:6:1+1'";
+        assert_eq!(
+            super::summary(answer),
+            "HNHBK, HIRMG 3060 0010, HIRMS 9942, HIRMS ?, ?, HNHBS",
+            "texts, a code that is no code and a name that is no segment name stay out"
+        );
+        assert_eq!(super::summary(b"\xff\xfe"), "(unreadable)");
     }
 
     fn refusal(result: Result<Vec<u8>, FinTSError>) -> String {

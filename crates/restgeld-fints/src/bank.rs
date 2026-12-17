@@ -164,6 +164,8 @@ pub struct Ended {
     pub session: Option<String>,
     /// The login name, which a bank can assign anew during a dialog.
     pub login_name: String,
+    /// The messages since the last [`Bank::trace`], the end of the dialog included.
+    pub trace: Vec<String>,
 }
 
 /// Why a connect or fetch failed. `Display` is English for logs of counts and codes only; the
@@ -202,6 +204,10 @@ pub enum BankError {
     NothingPending,
     #[error("an internal error in the bank connection")]
     Internal,
+    /// The `FinTS` library failed in a way restgeld has no other kind for; the name of its error
+    /// kind, without its text, which can quote the bank's data.
+    #[error("the FinTS library failed ({0})")]
+    Library(&'static str),
 }
 
 impl BankError {
@@ -236,6 +242,10 @@ pub trait Bank: Send {
 
     /// Gives up the waiting job, if any. Sends nothing.
     fn cancel(&mut self);
+
+    /// The messages exchanged since the last call, one line each: direction, segment names and
+    /// return code numbers. Never a text or a value, so the lines may go into the error log.
+    fn trace(&mut self) -> Vec<String>;
 
     /// Ends the dialog with the bank as far as it still answers.
     fn end(self: Box<Self>) -> Ended;

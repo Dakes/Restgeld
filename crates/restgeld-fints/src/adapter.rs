@@ -37,30 +37,9 @@ pub fn connect(access: &Access) -> Result<Box<dyn Bank>, BankError> {
     // The library's entry carries the bank's quirk profile; its address is the directory's.
     let config = fints_client::bank_by_blz(&access.blz).filter(|config| config.url.as_str() == bank.url);
     let transport = BankTransport::new(&bank.url).map_err(|_| BankError::Refused)?;
-    Ok(Box::new(FintsBank::new(access, &number, config.ok_or(BankError::UnknownBank)?, Arc::new(transport))))
-}
-
-/// What a traced connection sent and got: per message the segment names and the return code
-/// numbers, never a text. For the check tool.
-#[derive(Debug)]
-pub struct Trace(Arc<BankTransport>);
-
-impl Trace {
-    /// The lines noted since the last call.
-    pub fn take(&self) -> Vec<String> {
-        self.0.take_trace()
-    }
-}
-
-/// Like [`connect`], and notes every message for the check tool.
-pub fn connect_traced(access: &Access) -> Result<(Box<dyn Bank>, Trace), BankError> {
-    let number = ProductNumber::built_in().ok_or(BankError::NoRegistration)?;
-    let bank = directory::lookup(&access.blz).ok_or(BankError::UnknownBank)?;
-    let config = fints_client::bank_by_blz(&access.blz).filter(|config| config.url.as_str() == bank.url);
-    let transport = Arc::new(BankTransport::new(&bank.url).map_err(|_| BankError::Refused)?);
+    // Segment names and return code numbers only: the error log needs them after a failure.
     transport.trace();
-    let fints = FintsBank::new(access, &number, config.ok_or(BankError::UnknownBank)?, transport.clone());
-    Ok((Box::new(fints), Trace(transport)))
+    Ok(Box::new(FintsBank::new(access, &number, config.ok_or(BankError::UnknownBank)?, Arc::new(transport))))
 }
 
 /// The job that waits for an approval, with the library's ticket to go on.
@@ -286,13 +265,21 @@ impl Bank for FintsBank {
         };
     }
 
+    fn trace(&mut self) -> Vec<String> {
+        self.transport.take_trace()
+    }
+
     fn end(mut self: Box<Self>) -> Ended {
         self.cancel();
         let state = match self.dialog.take() {
             Some(dialog) => block_on(dialog.end()).unwrap_or(self.state),
             None => self.state,
         };
-        Ended { session: state.to_json().ok(), login_name: state.user_id.as_str().to_owned() }
+        Ended {
+            session: state.to_json().ok(),
+            login_name: state.user_id.as_str().to_owned(),
+            trace: self.transport.take_trace(),
+        }
     }
 }
 
@@ -444,7 +431,43 @@ fn bank_error(error: FinTSError) -> BankError {
         FinTSError::VersionMismatch(_) | FinTSError::NoBpd { .. } | FinTSError::AccountNotAddressable { .. } => {
             BankError::FormatNotOffered
         }
-        _ => BankError::Internal,
+        other => BankError::Library(library_error_kind(&other)),
+    }
+}
+
+/// The name of the library's error kind for the error log. Its text stays out: a CAMT or MT940
+/// error can quote an amount or a name from the bank's answer.
+fn library_error_kind(error: &FinTSError) -> &'static str {
+    match error {
+        FinTSError::Parse(_) => "Parse",
+        FinTSError::Serialize(_) => "Serialize",
+        FinTSError::Transport { .. } => "Transport",
+        FinTSError::Timeout => "Timeout",
+        FinTSError::Http { .. } => "Http",
+        FinTSError::Dialog(_) => "Dialog",
+        FinTSError::Bank(_) => "Bank",
+        FinTSError::VersionMismatch(_) => "VersionMismatch",
+        FinTSError::StateFormat { .. } => "StateFormat",
+        FinTSError::PausedDialogMismatch { .. } => "PausedDialogMismatch",
+        FinTSError::NoBpd { .. } => "NoBpd",
+        FinTSError::AccountNotAddressable { .. } => "AccountNotAddressable",
+        FinTSError::Internal(_) => "Internal",
+        FinTSError::InvalidResponse(_) => "InvalidResponse",
+        FinTSError::SegmentUnreadable(_) => "SegmentUnreadable",
+        FinTSError::Mt940(_) => "Mt940",
+        FinTSError::Camt(_) => "Camt",
+        FinTSError::Pain002(_) => "Pain002",
+        FinTSError::Pain001(_) => "Pain001",
+        FinTSError::InvalidTransfer(_) => "InvalidTransfer",
+        FinTSError::PaymentOutcomeUnknown { .. } => "PaymentOutcomeUnknown",
+        FinTSError::OrderOutcomeUnknown { .. } => "OrderOutcomeUnknown",
+        FinTSError::DecoupledMaxPolls(_) => "DecoupledMaxPolls",
+        FinTSError::DialogPaused => "DialogPaused",
+        FinTSError::WrongResume => "WrongResume",
+        FinTSError::DialogEnded => "DialogEnded",
+        FinTSError::Io(_) => "Io",
+        #[allow(unreachable_patterns)] // the library may add kinds
+        _ => "other",
     }
 }
 
@@ -642,6 +665,12 @@ mod tests {
         assert_eq!(bank_error(FinTSError::transport(TransportKind::Config, "")), BankError::Refused);
         assert_eq!(bank_error(FinTSError::Http { status: 302, message: String::new() }), BankError::Unexpected);
         assert_eq!(bank_error(FinTSError::DecoupledMaxPolls(3)), BankError::ApprovalTimeout);
+        // Any other failure keeps the name of the library's kind, never its text, which can
+        // quote the bank's answer.
+        let camt = bank_error(FinTSError::Camt("entry 3: bad amount '1234,56'".to_owned()));
+        assert_eq!(camt, BankError::Library("Camt"));
+        assert!(!camt.to_string().contains("1234"), "{camt}");
+        assert_eq!(bank_error(FinTSError::Dialog("x".to_owned())), BankError::Library("Dialog"));
         assert!(BankError::Unreachable.retry_makes_sense());
         assert!(!BankError::PinRejected.retry_makes_sense());
         assert!(!BankError::NotRegistered.retry_makes_sense());

@@ -24,7 +24,7 @@ use std::{
 use chrono::{Days, Local};
 use restgeld_camt::Inputs;
 use restgeld_fints::{
-    Access, Approval, Bank, BankAccount, BankError, Fetched, Format, Outcome, Period, Pin, Step, Trace,
+    Access, Approval, Bank, BankAccount, BankError, Fetched, Format, Outcome, Period, Pin, Step,
     check::{self, Answer, Counts, Verdict},
 };
 
@@ -105,16 +105,16 @@ fn failure(error: &BankError) -> String {
     error.to_string()
 }
 
-fn show(trace: &Trace) {
-    for line in trace.take() {
+fn show(lines: Vec<String>) {
+    for line in lines {
         println!("  {line}");
     }
 }
 
 /// Runs a job to its end, asking the user for whatever approval the bank wants.
-fn finish(bank: &mut dyn Bank, trace: &Trace, mut step: Result<Step, BankError>) -> Result<Outcome, String> {
+fn finish(bank: &mut dyn Bank, mut step: Result<Step, BankError>) -> Result<Outcome, String> {
     loop {
-        show(trace);
+        show(bank.trace());
         match step.map_err(|error| failure(&error))? {
             Step::Done(outcome) => return Ok(outcome),
             Step::Approval(Approval::App { message, wait, automatic }) => {
@@ -168,17 +168,11 @@ fn count_camt(booked: &[Vec<u8>], pending: &[Vec<u8>]) -> Result<Counts, String>
     Ok(counts)
 }
 
-fn fetch(
-    bank: &mut dyn Bank,
-    trace: &Trace,
-    account: &BankAccount,
-    format: Format,
-    days: u64,
-) -> Result<Counts, String> {
+fn fetch(bank: &mut dyn Bank, account: &BankAccount, format: Format, days: u64) -> Result<Counts, String> {
     let today = Local::now().date_naive();
     let period = Period { from: today.checked_sub_days(Days::new(days)), to: today };
     let step = bank.fetch(account, format, period);
-    let mut counts = match finish(bank, trace, step)? {
+    let mut counts = match finish(bank, step)? {
         Outcome::Fetched(Fetched::Camt { booked, pending }) => count_camt(&booked, &pending)?,
         Outcome::Fetched(Fetched::Mt940 { booked, pending }) => {
             Counts { booked: booked.len(), pending, ..Counts::default() }
@@ -186,7 +180,7 @@ fn fetch(
         _ => return Err("the bank connection answered with something else than statements".to_owned()),
     };
     let step = bank.balance(account);
-    counts.balance_on_request = match finish(bank, trace, step)? {
+    counts.balance_on_request = match finish(bank, step)? {
         Outcome::Balance(balance) => Some(balance.is_some()),
         _ => None,
     };
@@ -206,11 +200,11 @@ fn login(options: &Options) -> Result<(), String> {
     let session = file.as_ref().and_then(|file| fs::read_to_string(file).ok());
     let known = session.is_some();
     let access = Access { blz: options.blz.clone(), login_name, pin: Pin::new(pin), session };
-    let (mut bank, trace) = restgeld_fints::connect_traced(&access).map_err(|error| failure(&error))?;
+    let mut bank = restgeld_fints::connect(&access).map_err(|error| failure(&error))?;
 
     if !known {
         let methods = bank.methods();
-        show(&trace);
+        show(bank.trace());
         let methods = methods.map_err(|error| failure(&error))?;
         for method in &methods {
             let kind = if method.app_approval { "approval in the app" } else { "typed TAN" };
@@ -224,7 +218,7 @@ fn login(options: &Options) -> Result<(), String> {
     }
 
     let step = bank.open();
-    let result = finish(bank.as_mut(), &trace, step).and_then(|outcome| {
+    let result = finish(bank.as_mut(), step).and_then(|outcome| {
         let Outcome::Opened(accounts) = outcome else { return Err("the dialog did not open".to_owned()) };
         println!("{} accounts", accounts.len());
         for (index, account) in accounts.iter().enumerate() {
@@ -232,7 +226,7 @@ fn login(options: &Options) -> Result<(), String> {
                 println!("{}", check::account_line(index + 1, account, None, None));
                 continue;
             };
-            match fetch(bank.as_mut(), &trace, account, format, options.days) {
+            match fetch(bank.as_mut(), account, format, options.days) {
                 Ok(counts) => println!("{}", check::account_line(index + 1, account, Some(format), Some(&counts))),
                 Err(error) => println!("{}; failed: {error}", check::account_line(index + 1, account, None, None)),
             }
@@ -241,7 +235,7 @@ fn login(options: &Options) -> Result<(), String> {
     });
 
     let ended = bank.end();
-    show(&trace);
+    show(ended.trace);
     if let (Some(file), Some(session)) = (file, ended.session) {
         match fs::write(&file, session) {
             Ok(()) => println!("bank session kept in {}", file.display()),

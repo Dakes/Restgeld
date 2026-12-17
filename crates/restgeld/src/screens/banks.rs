@@ -15,8 +15,8 @@ use rust_i18n::t;
 use crate::{
     app::{FocusTarget, RestgeldApp},
     banking::{
-        AccountView, ApprovalView, Availability, ConnectStep, ConnectionView, Job, Phase, PictureView, PinInfo,
-        mask_login,
+        AccountView, ApprovalView, Availability, ConnectStep, ConnectionView, Job, LogSource, Phase, PictureView,
+        PinInfo, mask_login,
     },
     errors,
     i18n::Language,
@@ -104,6 +104,26 @@ fn small(
         .on_click(move |e, w, cx| on_click(e, w, cx))
         .child(label.into())
         .children(open.map(|open| chevron(t.ink2, open)))
+}
+
+/// "Copy error log" where a failure shows and its log exists (bank-sync: Error log).
+fn copy_log(app: &RestgeldApp, source: LogSource, cx: &mut Context<RestgeldApp>) -> Option<Div> {
+    app.error_log(source)?;
+    let sel = match source {
+        LogSource::Connect => "connect-copy-log".to_owned(),
+        LogSource::Card(id) => format!("bank-copy-log-{}", id.0),
+    };
+    let text = if app.banks.copied == Some(source) { t!("bank.log.copied") } else { t!("bank.log.copy") };
+    let button = small(
+        &app.theme,
+        sel.into(),
+        text.to_string(),
+        None,
+        handler(cx, move |this, _, cx| {
+            this.copy_error_log(source, cx);
+        }),
+    );
+    Some(div().flex().mt(px(4.)).child(button))
 }
 
 fn label(t: &Theme, text: impl Into<SharedString>) -> Div {
@@ -356,6 +376,9 @@ fn card(app: &RestgeldApp, view: &ConnectionView, cx: &mut Context<RestgeldApp>)
         Some("partial") => t.warn,
         _ => t.neg,
     };
+    let copy = (failure.is_some() && c.last_fetch_outcome.as_deref() != Some("cancelled"))
+        .then(|| copy_log(app, LogSource::Card(id), cx))
+        .flatten();
 
     let mut actions = div().flex().flex_none().items_center().gap(px(8.));
     if let Some(run) = run {
@@ -552,6 +575,7 @@ fn card(app: &RestgeldApp, view: &ConnectionView, cx: &mut Context<RestgeldApp>)
                                 .max_w(px(760.))
                                 .child(text)
                         }))
+                        .children(copy)
                         .children(missing),
                 )
                 .child(actions),
@@ -1001,6 +1025,7 @@ fn connect_login(app: &RestgeldApp, cx: &mut Context<RestgeldApp>) -> Div {
         .children(explanation.map(|e| e.ml(px(34.))))
         .child(div().text_size(px(12.5)).text_color(t.ink3).child(t!("connect.privacy").to_string()))
         .child(error_line(&t, "connect-error", d.error.clone()))
+        .children(d.error.is_some().then(|| copy_log(app, LogSource::Connect, cx)).flatten())
         .child(buttons(
             ghost(
                 &t,

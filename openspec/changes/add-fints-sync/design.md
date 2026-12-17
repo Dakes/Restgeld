@@ -337,6 +337,17 @@ every record whose target starts with `fints_client`, whatever `RUST_LOG` asks f
 `restgeld-fints` itself logs nothing so far; what it may log later is bank code, host, return
 code numbers and counts. The bank's texts go to the UI, never to the log.
 
+Every connect and fetch keeps an error log (`banking::error_log`, bank-sync: Error log). It was
+added on 2026-12-17, after the first live fetch at GLS failed with only "internal error" on
+screen and nothing in the terminal. It is built from kinds, counts and codes, never from a text:
+- the transport notes per message only what has the shape of a segment name or a 4-digit return
+  code;
+- a library error becomes `BankError::Library` with the name of its kind, because its text can
+  quote an amount from the bank's answer;
+- accounts appear by their place in the fetch, never by IBAN or name.
+After a failure the log goes to the terminal as a warning, and the card or the connect dialog
+offers "Copy error log". It lives for the session only.
+
 The PIN is held in a zeroizing wrapper on our side. The library keeps its own copy for the
 lifetime of a dialog and does not zeroize it; dialogs last seconds to minutes.
 

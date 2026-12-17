@@ -18,7 +18,7 @@ mod product_number;
 mod transport;
 mod wire;
 
-pub use adapter::{Trace, connect, connect_traced, session_methods, session_with_method};
+pub use adapter::{connect, session_methods, session_with_method};
 pub use bank::{
     Access, Approval, Balance, Bank, BankAccount, BankError, Ended, Fetched, Format, Method, Outcome, Period, Picture,
     Pin, Step, WrongTan,

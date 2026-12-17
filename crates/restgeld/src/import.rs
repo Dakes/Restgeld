@@ -385,6 +385,7 @@ impl RestgeldApp {
 
     /// Stores what a fetch got, one statement per account, through the same queue as files
     /// (bank-sync: Same import as files, Fetch result). `failures` get a result line each.
+    /// Returns the result rows of the fetch's accounts.
     pub(crate) fn import_fetched(
         &mut self,
         bank: &str,
@@ -392,10 +393,11 @@ impl RestgeldApp {
         failures: &[crate::banking::FailedAccount],
         clear: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> std::ops::Range<usize> {
         if clear {
             self.import = ImportSession::default();
         }
+        let first_row = self.import.rows.len();
         let currency = self.currency();
         self.import.running = true;
         self.import.fetching = true;
@@ -439,8 +441,10 @@ impl RestgeldApp {
             });
         }
         self.import.sort_queue();
+        let rows = first_row..self.import.rows.len();
         cx.notify();
         self.process_import_queue(cx);
+        rows
     }
 
     /// Opens the system file dialog (multi-select).

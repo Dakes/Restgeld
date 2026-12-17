@@ -182,6 +182,7 @@ impl BankService for ScriptedService {
             pin_ok,
             opened: false,
             waiting: None,
+            trace: Vec::new(),
         }))
     }
 
@@ -221,10 +222,26 @@ struct ScriptedBank {
     pin_ok: bool,
     opened: bool,
     waiting: Option<Waiting>,
+    /// One line per call, as a real bank's messages would leave in the error log.
+    trace: Vec<String>,
 }
 
 impl ScriptedBank {
-    fn log(&self, call: Call) {
+    fn log(&mut self, call: Call) {
+        // The kind of call only: its login name, identifier or TAN must not reach the error log.
+        let kind = match &call {
+            Call::Connect { .. } => "connect",
+            Call::Methods => "methods",
+            Call::Choose(_) => "choose",
+            Call::Open => "open",
+            Call::Fetch { .. } => "fetch",
+            Call::Balance(_) => "balance",
+            Call::Poll => "poll",
+            Call::Tan(_) => "tan",
+            Call::Cancel => "cancel",
+            Call::End => "end",
+        };
+        self.trace.push(format!("sent: scripted {kind}"));
         self.calls.lock().unwrap_or_else(PoisonError::into_inner).push(call);
     }
 
@@ -374,11 +391,16 @@ impl Bank for ScriptedBank {
         self.waiting = None;
     }
 
-    fn end(self: Box<Self>) -> Ended {
+    fn trace(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.trace)
+    }
+
+    fn end(mut self: Box<Self>) -> Ended {
         self.log(Call::End);
         let method = self.method.clone().or_else(|| self.script.methods.first().map(|m| m.id.clone()));
         Ended {
             session: Some(ScriptedService::session(&self.blz, method.as_deref().unwrap_or(""))),
+            trace: std::mem::take(&mut self.trace),
             login_name: self.script.new_login_name.clone().unwrap_or(self.login_name),
         }
     }

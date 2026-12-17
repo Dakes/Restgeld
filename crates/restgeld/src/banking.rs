@@ -7,13 +7,17 @@
 //! steps. What a fetch got goes through the same import queue as export files, after the dialog
 //! with the bank has ended.
 
+pub mod error_log;
 pub mod scripted;
 
 use std::{
     collections::{HashMap, VecDeque},
+    ops::Range,
     sync::Arc,
     time::Duration,
 };
+
+use error_log::ErrorLog;
 
 use chrono::{Days, NaiveDate};
 use gpui::{AppContext as _, Context, Entity, RenderImage, SharedString, Subscription};
@@ -121,7 +125,7 @@ impl Failure {
                 BankError::Incomplete => "incomplete",
                 BankError::Refused => "refused",
                 BankError::Bank { code, .. } => return format!("bank:{code}"),
-                BankError::NothingPending | BankError::Internal => "internal",
+                BankError::NothingPending | BankError::Internal | BankError::Library(_) => "internal",
             },
         };
         key.to_owned()
@@ -142,6 +146,7 @@ impl Failure {
                     | BankError::Unexpected
                     | BankError::Refused
                     | BankError::Internal
+                    | BankError::Library(_)
                     | BankError::NothingPending
             )
         )
@@ -390,6 +395,8 @@ pub struct ConnectDialog {
     pub approval: Option<ApprovalView>,
     pub accounts: Vec<AccountView>,
     pub connection: Option<ConnectionId>,
+    /// What this connect asked the bank and got (bank-sync: Error log).
+    pub log: ErrorLog,
     handle: Option<Box<dyn Bank>>,
     /// The accounts as the bank reported them, for a fetch right away.
     reported: Vec<BankAccount>,
@@ -463,6 +470,18 @@ pub struct Run {
     pin_remembered: bool,
     /// The digest of the account in progress while its balance is asked.
     pending_sha: Option<String>,
+    /// What this fetch asked the bank and got (bank-sync: Error log).
+    log: ErrorLog,
+    /// The import result rows of this fetch's accounts.
+    rows: Range<usize>,
+}
+
+impl Run {
+    /// Notes why an account could not be fetched, for the import results and the log.
+    fn fail(&mut self, order: usize, label: String, failure: Failure) {
+        self.log.account_failed(order, &failure);
+        self.failures.push((order, label, failure));
+    }
 }
 
 /// A fetch waiting for its turn.
@@ -536,6 +555,13 @@ pub enum Job {
     Fetch(ConnectionId),
 }
 
+/// Where an error log is copied from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogSource {
+    Connect,
+    Card(ConnectionId),
+}
+
 /// Everything about bank connections the app holds.
 #[derive(Default)]
 #[allow(missing_debug_implementations)] // holds GPUI handles and banks
@@ -554,6 +580,10 @@ pub struct BankUi {
     /// The full text of each connection's last failure in this session; it can hold the bank's
     /// message, which is never stored.
     pub last_failure: HashMap<ConnectionId, String>,
+    /// The error log of each connection's last fetch in this session.
+    pub logs: HashMap<ConnectionId, ErrorLog>,
+    /// The error log just copied, for the button's answer.
+    pub copied: Option<LogSource>,
     /// Scroll positions of the approval dialog of a fetch and of the PIN question.
     pub dialog_scroll: ScrollArea,
     pub pin_scroll: ScrollArea,
@@ -704,6 +734,7 @@ impl RestgeldApp {
             connection: None,
             handle: None,
             reported: Vec::new(),
+            log: ErrorLog::default(),
             _subscriptions: subscriptions,
         });
         self.banks.pin_info = None;
@@ -781,26 +812,25 @@ impl RestgeldApp {
         }
         d.busy = true;
         d.error = None;
+        d.log = ErrorLog::new("connect", &bank.blz);
+        self.banks.copied = None;
         cx.notify();
         let access = Access { blz: bank.blz.clone(), login_name: login, pin, session: None };
         let service = self.banking.clone();
-        let task = cx.background_spawn(async move {
-            let mut handle = service.connect(&access)?;
-            let methods = handle.methods()?;
-            Ok::<_, BankError>((handle, methods))
-        });
+        let task = cx.background_spawn(async move { session_setup(&*service, &access, true) });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| this.connect_methods(result, cx));
+            let (result, trace) = task.await;
+            let _ = this.update(cx, |this, cx| this.connect_methods(result, trace, cx));
         })
         .detach();
     }
 
-    fn connect_methods(&mut self, result: Result<(Box<dyn Bank>, Vec<Method>), BankError>, cx: &mut Context<Self>) {
+    fn connect_methods(&mut self, result: Connected, trace: Vec<String>, cx: &mut Context<Self>) {
         let Some(d) = &mut self.banks.connect else {
             // Closed meanwhile: the synchronisation left no dialog open.
             return;
         };
+        d.log.methods(trace, &methods_of(&result));
         d.busy = false;
         match result {
             Err(e) => self.connect_failed(&Failure::Bank(e), None, cx),
@@ -847,7 +877,7 @@ impl RestgeldApp {
         d.handle = Some(handle);
         d.busy = true;
         cx.notify();
-        self.bank_step(Job::Connect, Box::new(|bank| bank.open()), cx);
+        self.bank_step(Job::Connect, error_log::open_line(method), Box::new(|bank| bank.open()), cx);
     }
 
     /// The connect failed: nothing is saved, the dialog keeps the login name and says why.
@@ -856,7 +886,8 @@ impl RestgeldApp {
             Self::end_quietly(handle, None, cx);
         }
         let Some(d) = &mut self.banks.connect else { return };
-        log::info!("connecting bank {} failed: {}", d.bank.as_ref().map_or("", |b| b.blz.as_str()), failure.key());
+        d.log.note(format!("connect failed: {}", error_log::failure_line(failure)));
+        log::warn!("connecting a bank failed; the error log:\n{}", d.log.text());
         if *failure == Failure::Bank(BankError::PinRejected) {
             d.pin.update(cx, TextInput::clear);
         }
@@ -1151,33 +1182,40 @@ impl RestgeldApp {
         let c = &view.connection;
         let mut run = Run::new(c.id, c.bank_name.clone(), at_start, view.connection.pin_remembered);
         run.phase = Phase::Connecting;
+        run.log = ErrorLog::new("fetch", &c.blz);
         self.banks.run = Some(run);
         self.banks.last_failure.remove(&c.id);
+        self.banks.copied = None;
         cx.notify();
+        // Without a stored session the bank sets one up first, and names the methods anew.
         let fresh = session.is_none();
         let access = Access { blz: c.blz.clone(), login_name: c.login_name.clone(), pin, session };
         let service = self.banking.clone();
-        let task = cx.background_spawn(async move {
-            let mut handle = service.connect(&access)?;
-            // Without a stored session the bank sets one up first, and names the methods anew.
-            let methods = if fresh { handle.methods()? } else { Vec::new() };
-            Ok::<_, BankError>((handle, methods))
-        });
+        let task = cx.background_spawn(async move { session_setup(&*service, &access, fresh) });
         let id = c.id;
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| this.run_connected(id, result, cx));
+            let (result, trace) = task.await;
+            let _ = this.update(cx, |this, cx| this.run_connected(id, result, fresh.then_some(trace), cx));
         })
         .detach();
     }
 
+    /// `trace` holds the setup of a new bank session, if there was one.
     fn run_connected(
         &mut self,
         id: ConnectionId,
-        result: Result<(Box<dyn Bank>, Vec<Method>), BankError>,
+        result: Connected,
+        trace: Option<Vec<String>>,
         cx: &mut Context<Self>,
     ) {
         let Some(run) = self.banks.run.as_mut().filter(|r| r.connection == id) else { return };
+        match (&result, trace) {
+            (_, Some(trace)) => run.log.methods(trace, &methods_of(&result)),
+            (Err(error), None) => {
+                run.log.note(format!("connect failed: {}", error_log::failure_line(&error.clone().into())));
+            }
+            (Ok(_), None) => run.log.note("the stored bank session is used"),
+        }
         match result {
             Err(e) => {
                 run.fatal = Some(Failure::Bank(e));
@@ -1227,7 +1265,7 @@ impl RestgeldApp {
         run.phase = Phase::Connecting;
         cx.notify();
         let job = Job::Fetch(run.connection);
-        self.bank_step(job, Box::new(|bank| bank.open()), cx);
+        self.bank_step(job, error_log::open_line(method), Box::new(|bank| bank.open()), cx);
     }
 
     /// The dialog is open: take over the accounts the bank reports and plan the fetches.
@@ -1248,11 +1286,11 @@ impl RestgeldApp {
             let Some(bank_account) =
                 accounts.iter().find(|b| same_identifier(&b.identifier, &account.account.identifier))
             else {
-                run.failures.push((order, label, Failure::AccountGone));
+                run.fail(order, label, Failure::AccountGone);
                 continue;
             };
             if let Some(failure) = account.availability.failure() {
-                run.failures.push((order, label, failure));
+                run.fail(order, label, failure);
                 continue;
             }
             let Some(format) = account.availability.format() else { continue };
@@ -1266,6 +1304,8 @@ impl RestgeldApp {
             });
         }
         run.total = run.todo.len();
+        let ticked = view.accounts.iter().filter(|a| a.account.selected).count();
+        run.log.note(format!("{ticked} accounts ticked, {} to fetch", run.total));
         self.run_next_account(cx);
     }
 
@@ -1278,10 +1318,11 @@ impl RestgeldApp {
         run.phase = Phase::Fetching { n: run.total - run.todo.len(), of: run.total };
         run.approval = None;
         let (account, format, period) = (planned.account.clone(), planned.format, planned.period);
+        let what = error_log::fetch_line(planned.order + 1, format, period);
         run.current = Some((planned, None));
         cx.notify();
         let job = Job::Fetch(run.connection);
-        self.bank_step(job, Box::new(move |bank| bank.fetch(&account, format, period)), cx);
+        self.bank_step(job, what, Box::new(move |bank| bank.fetch(&account, format, period)), cx);
     }
 
     /// One account's statements arrived; CAMT is read on the background executor.
@@ -1322,21 +1363,31 @@ impl RestgeldApp {
         let Some((planned, _)) = run.current.take() else { return };
         match result {
             Err(failure) => {
-                run.failures.push((planned.order, planned.label, failure));
+                run.log.note(format!("account {}: the statements could not be read", planned.order + 1));
+                run.fail(planned.order, planned.label, failure);
                 self.run_next_account(cx);
             }
             Ok((statement, sha)) => {
-                if has_booked_balance(&statement) {
+                let balance = has_booked_balance(&statement);
+                run.log.note(format!(
+                    "account {}: read {} bookings, {} pending left out, {}",
+                    planned.order + 1,
+                    statement.transactions.len(),
+                    statement.skipped_pending,
+                    if balance { "with a balance" } else { "no balance in the statements" }
+                ));
+                if balance {
                     run.current = Some((planned, Some(statement)));
                     return self.run_account_done(sha, cx);
                 }
                 // No balance in the statements, and none ever in MT940: ask the bank.
                 let account = planned.account.clone();
+                let what = format!("ask the balance of account {}", planned.order + 1);
                 run.current = Some((planned, Some(statement)));
                 run.pending_sha = Some(sha);
                 cx.notify();
                 let job = Job::Fetch(id);
-                self.bank_step(job, Box::new(move |bank| bank.balance(&account)), cx);
+                self.bank_step(job, what, Box::new(move |bank| bank.balance(&account)), cx);
             }
         }
     }
@@ -1350,7 +1401,8 @@ impl RestgeldApp {
         {
             let (order, label) = (planned.order, planned.label.clone());
             run.current = None;
-            run.failures.push((order, label, failure));
+            run.log.note(format!("account {}: the balance does not fit the statements", order + 1));
+            run.fail(order, label, failure);
             return self.run_next_account(cx);
         }
         // The balance was asked just now: newer than any stored before.
@@ -1403,6 +1455,9 @@ impl RestgeldApp {
             self.keep_session(id, ended);
         }
         let Some(run) = self.banks.run.as_mut().filter(|r| r.connection == id) else { return };
+        if let Some(ended) = ended {
+            run.log.exchange("end the dialog", ended.trace.clone());
+        }
         // A wrong PIN must not lock the access: the remembered one goes (bank-connection: PIN rejected).
         if run.fatal == Some(Failure::Bank(BankError::PinRejected))
             && let Some(Err(e)) = self.store.as_ref().map(|s| s.forget_pin(id))
@@ -1440,12 +1495,15 @@ impl RestgeldApp {
         let failures = std::mem::take(&mut run.failures);
         let bank_name = run.bank_name.clone();
         let clear = std::mem::take(&mut self.banks.clear_results);
-        self.import_fetched(&bank_name, fetched, &failures, clear, cx);
+        let rows = self.import_fetched(&bank_name, fetched, &failures, clear, cx);
+        if let Some(run) = &mut self.banks.run {
+            run.rows = rows;
+        }
     }
 
     /// The import of a run's accounts is done: note the outcome and start the next fetch.
     pub(crate) fn fetch_stored(&mut self, cx: &mut Context<Self>) {
-        let Some(run) = self.banks.run.take() else { return };
+        let Some(mut run) = self.banks.run.take() else { return };
         let id = run.connection;
         let (outcome, text) = match (&run.fatal, run.cancel) {
             (Some(failure), _) => (failure.key(), Some(errors::bank_failure_after_fetch(failure, run.pin_remembered))),
@@ -1453,9 +1511,24 @@ impl RestgeldApp {
             (None, false) if self.import.failed_accounts > 0 => ("partial".to_owned(), None),
             (None, false) => (String::new(), None),
         };
-        if let Some(fatal) = &run.fatal {
-            log::info!("fetch of bank connection {} failed: {}", id.0, fatal.key());
+        for row in self.import.rows.get(run.rows.clone()).unwrap_or_default() {
+            run.log.note(if row.errors.is_empty() {
+                format!(
+                    "imported an account: {} read, {} new, {} already there, {} pending left out",
+                    row.read, row.new, row.duplicate, row.pending_skipped
+                )
+            } else {
+                format!("an account was not imported ({} problems)", row.errors.len())
+            });
         }
+        let result = if outcome.is_empty() { "done" } else { outcome.as_str() };
+        run.log.note(format!("result: {result}, accounts failed: {}", self.import.failed_accounts));
+        if outcome.is_empty() || outcome == "cancelled" {
+            log::info!("bank fetch; the error log:\n{}", run.log.text());
+        } else {
+            log::warn!("bank fetch failed; the error log:\n{}", run.log.text());
+        }
+        self.banks.logs.insert(id, run.log.clone());
         if let Some(Err(e)) = self.store.as_ref().map(|s| s.record_fetch(id, &now(), &outcome)) {
             self.report_store_error("cannot note the fetch", &e);
         }
@@ -1509,7 +1582,8 @@ impl RestgeldApp {
     // ------------------------------------------------------------------ steps and approvals
 
     /// Runs one exchange with the bank on the background executor (design D5).
-    fn bank_step(&mut self, job: Job, work: BankWork, cx: &mut Context<Self>) {
+    /// Runs `work` with the job's bank on the background executor; `what` names it in the error log.
+    fn bank_step(&mut self, job: Job, what: String, work: BankWork, cx: &mut Context<Self>) {
         let handle = match job {
             Job::Connect => self.banks.connect.as_mut().and_then(|d| d.handle.take()),
             Job::Fetch(id) => self.banks.run.as_mut().filter(|r| r.connection == id).and_then(|r| r.handle.take()),
@@ -1517,11 +1591,21 @@ impl RestgeldApp {
         let Some(mut handle) = handle else { return };
         let task = cx.background_spawn(async move {
             let result = work(handle.as_mut());
-            (handle, result)
+            let trace = handle.trace();
+            (handle, result, trace)
         });
         cx.spawn(async move |this, cx| {
-            let (handle, result) = task.await;
-            let _ = this.update(cx, |this, cx| this.step_done(job, handle, result, cx));
+            let (handle, result, trace) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let log = match job {
+                    Job::Connect => this.banks.connect.as_mut().map(|d| &mut d.log),
+                    Job::Fetch(id) => this.banks.run.as_mut().filter(|r| r.connection == id).map(|r| &mut r.log),
+                };
+                if let Some(log) = log {
+                    log.step(&what, trace, &result);
+                }
+                this.step_done(job, handle, result, cx);
+            });
         })
         .detach();
     }
@@ -1579,14 +1663,14 @@ impl RestgeldApp {
                 let failure = Failure::Bank(e);
                 let ends = failure.ends_dialog();
                 if let Some((planned, _)) = run.current.take() {
-                    run.failures.push((planned.order, planned.label, failure.clone()));
+                    run.fail(planned.order, planned.label, failure.clone());
                 }
                 run.approval = None;
                 if !in_account || ends {
                     // The rest cannot be fetched in this dialog either.
                     let rest: Vec<(usize, String)> = run.todo.drain(..).map(|p| (p.order, p.label)).collect();
                     for (order, label) in rest {
-                        run.failures.push((order, label, failure.clone()));
+                        run.fail(order, label, failure.clone());
                     }
                     if !in_account {
                         run.fatal = Some(failure);
@@ -1696,7 +1780,7 @@ impl RestgeldApp {
         }
         view.busy = true;
         cx.notify();
-        self.bank_step(job, Box::new(|bank| bank.poll()), cx);
+        self.bank_step(job, "ask whether the approval was given".to_owned(), Box::new(|bank| bank.poll()), cx);
     }
 
     /// Hands the typed TAN to the bank (bank-connection: Typed TAN).
@@ -1713,7 +1797,7 @@ impl RestgeldApp {
         view.busy = true;
         input.update(cx, TextInput::clear);
         cx.notify();
-        self.bank_step(job, Box::new(move |bank| bank.submit_tan(&tan)), cx);
+        self.bank_step(job, "hand in the typed TAN".to_owned(), Box::new(move |bank| bank.submit_tan(&tan)), cx);
     }
 
     /// Steps the flicker frames while this approval is shown (design D10).
@@ -1776,6 +1860,23 @@ impl RestgeldApp {
     }
 
     // ------------------------------------------------------------------ cards
+
+    /// The error log a "Copy error log" button offers, if there is one (bank-sync: Error log).
+    pub fn error_log(&self, source: LogSource) -> Option<&ErrorLog> {
+        let log = match source {
+            LogSource::Connect => self.banks.connect.as_ref().map(|d| &d.log),
+            LogSource::Card(id) => self.banks.logs.get(&id),
+        };
+        log.filter(|log| !log.is_empty())
+    }
+
+    /// Puts the error log on the clipboard.
+    pub fn copy_error_log(&mut self, source: LogSource, cx: &mut Context<Self>) {
+        let Some(text) = self.error_log(source).map(ErrorLog::text) else { return };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.banks.copied = Some(source);
+        cx.notify();
+    }
 
     pub fn toggle_card_accounts(&mut self, id: ConnectionId, cx: &mut Context<Self>) {
         self.banks.open_accounts = if self.banks.open_accounts == Some(id) { None } else { Some(id) };
@@ -1849,8 +1950,29 @@ impl Run {
             fatal: None,
             pin_remembered,
             pending_sha: None,
+            log: ErrorLog::default(),
+            rows: 0..0,
         }
     }
+}
+
+/// A bank connected, with the approval methods its new session names.
+type Connected = Result<(Box<dyn Bank>, Vec<Method>), BankError>;
+
+/// Connects and, where `fresh`, sets up the bank session, which names the approval methods; with
+/// the messages this took, for the error log.
+fn session_setup(service: &dyn BankService, access: &Access, fresh: bool) -> (Connected, Vec<String>) {
+    let mut handle = match service.connect(access) {
+        Ok(handle) => handle,
+        Err(error) => return (Err(error), Vec::new()),
+    };
+    let methods = if fresh { handle.methods() } else { Ok(Vec::new()) };
+    let trace = handle.trace();
+    (methods.map(|methods| (handle, methods)), trace)
+}
+
+fn methods_of(connected: &Connected) -> Result<Vec<Method>, BankError> {
+    connected.as_ref().map(|(_, methods)| methods.clone()).map_err(Clone::clone)
 }
 
 fn reported(accounts: &[BankAccount]) -> Vec<ReportedAccount> {

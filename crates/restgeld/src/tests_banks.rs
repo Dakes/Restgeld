@@ -1309,3 +1309,87 @@ fn turning_encryption_off_warns_about_pins(cx: &mut TestAppContext) {
     assert_eq!(store_read(&view, &cx, |s| s.remembered_pins().unwrap()), 0);
     assert!(view.read_with(&cx, |a, _| a.banks.connections.iter().all(|c| !c.connection.pin_remembered)));
 }
+
+// ---------------------------------------------------------------------------- error log
+
+/// What "Copy error log" put on the clipboard.
+fn clipboard(cx: &mut VisualTestContext) -> String {
+    cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
+}
+
+/// Everything personal the tests' banks, accounts and logins hold: none of it may be in a log.
+const PERSONAL: [&str; 12] = [
+    "mustermann",
+    "Mustermann",
+    "Erika",
+    "4711",
+    GIRO,
+    SAVINGS,
+    "Girokonto",
+    "Tagesgeld",
+    "Stadtwerke",
+    "Gehalt",
+    "gesperrt",
+    "Musterbank-App",
+];
+
+// bank-sync: Error log / Copy after a failed fetch, Nothing personal in the log
+#[gpui::test]
+fn partly_failed_fetch_offers_an_error_log_without_personal_data(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let refused = Err(BankError::Bank { code: "9010".into(), message: "Konto von Erika Mustermann gesperrt".into() });
+    let mut s = script();
+    s.accounts.push(savings(refused));
+    let (_f, view, mut cx) = open(two_accounts(), &service(s), cx);
+    assert!(cx.debug_bounds("bank-copy-log-1").is_none(), "no log before a fetch");
+    fetch(&view, &mut cx);
+    assert!(cx.debug_bounds("bank-failure-1").is_some(), "the card says the fetch was partial");
+    click(&mut cx, "bank-copy-log-1");
+    assert_eq!(view.read_with(&cx, |a, _| a.banks.copied), Some(crate::banking::LogSource::Card(ID)));
+
+    let log = clipboard(&mut cx);
+    for wanted in [
+        "bank code 12345678",
+        "the stored bank session is used",
+        "open the dialog",
+        "sent: scripted open",
+        "fetch account 1 as CAMT",
+        "account 1: read 2 bookings, 0 pending left out, with a balance",
+        "fetch account 2 as MT940",
+        "the bank refused (9010)",
+        "account 2: the bank refused (9010)",
+        "end the dialog",
+        "imported an account: 2 read, 2 new, 0 already there, 0 pending left out",
+        "an account was not imported (1 problems)",
+        "result: partial, accounts failed: 1",
+    ] {
+        assert!(log.contains(wanted), "{wanted:?} missing in\n{log}");
+    }
+    for personal in PERSONAL {
+        assert!(!log.contains(personal), "{personal:?} in\n{log}");
+    }
+}
+
+// bank-sync: Error log / Copy after a failed connect, Nothing personal in the log
+#[gpui::test]
+fn failed_connect_offers_an_error_log(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let banks = service(Script { open_error: Some(BankError::Library("Camt")), ..script() });
+    let (_f, view, mut cx) = open(Fixture::with_plain_db(), &banks, cx);
+    connect_dialog(&view, &mut cx, "mustermann", "4711");
+    assert_ne!(dialog_error(&view, &cx), "");
+    click(&mut cx, "connect-copy-log");
+    let log = clipboard(&mut cx);
+    for wanted in [
+        "connect, bank code 12345678",
+        "set up the bank session",
+        "approval methods: 921 (app)",
+        "open the dialog with approval method 921",
+        "failed: the FinTS library failed (Camt)",
+    ] {
+        assert!(log.contains(wanted), "{wanted:?} missing in\n{log}");
+    }
+    for personal in PERSONAL {
+        assert!(!log.contains(personal), "{personal:?} in\n{log}");
+    }
+}
