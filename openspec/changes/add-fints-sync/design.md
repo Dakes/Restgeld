@@ -17,7 +17,10 @@ See proposal.md for the motivation. What shapes the approach:
   it even anonymously and still answered 9078 for our number; savings banks, Deutsche Bank,
   Postbank, comdirect and Bank-Verlag accept any number anonymously.
 - `check_bank 43060967` on 2026-12-15 (task 2.6, through our own transport): "not registered
-  (9078)" for our number and for the invented one, so GLS does not know our number yet.
+  (9078)" for our number and for the invented one, so GLS does not know our number yet. On
+  2026-12-17 GLS accepts it: return codes 3060 0100 3050 0020 and a dialog for our number, 9050
+  9800 9078 and none for the invented one. Its anonymous bank parameters offer CAMT, kept 740
+  days, and name no MT940.
 - Measured on 2026-12-15 from the bank parameters of nine servers that answer anonymously: seven
   offer CAMT, Bank-Verlag and Consorsbank only MT940; banks keep between 90 and 805 days of
   bookings, one states no limit.
