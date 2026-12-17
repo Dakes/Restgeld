@@ -128,7 +128,17 @@ impl FintsBank {
     ) -> Result<Step, BankError> {
         match step {
             Ok(step) => self.fetched(step, format),
-            Err(error) => Err(failed(&self.transport, error)),
+            Err(error) => {
+                let answers = self.transport.take_answers();
+                match camt_despite(&error, format, &answers) {
+                    Some(fetched) => {
+                        note_library_text(&self.transport, &error);
+                        self.transport.remark("the library could not read the CAMT documents; restgeld reads them");
+                        Ok(Step::Done(Outcome::Fetched(fetched?)))
+                    }
+                    None => Err(failed(&self.transport, error)),
+                }
+            }
         }
     }
 
@@ -319,6 +329,14 @@ fn settle_fetch(
         Format::Mt940 if sent.mt940_booked_lines != booked.len() => Err(BankError::Incomplete),
         Format::Mt940 => Ok(Fetched::Mt940 { booked: booked.iter().map(booking).collect::<Result<_, _>>()?, pending }),
     }
+}
+
+/// What a fetch whose step failed still yields. The library reads CAMT documents only for
+/// itself, after the last page, and more strictly than restgeld (live at GLS on 2026-12-17), so
+/// when that read fails the documents on the wire go to restgeld's parser all the same (design
+/// D3). `None`: the failure stands.
+fn camt_despite(error: &FinTSError, format: Format, answers: &[Vec<u8>]) -> Option<Result<Fetched, BankError>> {
+    (matches!(error, FinTSError::Camt(_)) && format == Format::Camt).then(|| settle_fetch(format, answers, &[], 0))
 }
 
 /// The bank's booked balance in cents; one that is no whole number of cents fails the account
@@ -630,6 +648,30 @@ mod tests {
             pending: vec![pending.as_bytes().to_vec()],
         };
         assert_eq!(fetched, expected);
+    }
+
+    // bank-sync: Complete or failed / One part unreadable
+    #[test]
+    fn camt_the_library_cannot_read_still_goes_to_restgelds_parser() {
+        let document = "<Document><BkToCstmrAcctRpt>…</BkToCstmrAcctRpt></Document>";
+        let answer =
+            format!("HNHBK:1:3+1'HICAZ:2:1:3+DE00:X+camt+@{}@{document}'HNHBS:3:1+1'", document.len()).into_bytes();
+        let library = FinTSError::Camt("entry 1: bad amount '12,34'".to_owned());
+        let Some(Ok(Fetched::Camt { booked, pending })) =
+            super::camt_despite(&library, Format::Camt, std::slice::from_ref(&answer))
+        else {
+            panic!("expected the documents from the wire");
+        };
+        assert_eq!((booked, pending), (vec![document.as_bytes().to_vec()], vec![]));
+        // An answer that cannot be read stays a failure of the account.
+        assert_eq!(
+            super::camt_despite(&library, Format::Camt, &[b"HICAZ:2:1:3+@99@x'".to_vec()]),
+            Some(Err(BankError::Incomplete))
+        );
+        // Only the library's CAMT reading is passed over, nothing else and not for MT940.
+        assert_eq!(super::camt_despite(&library, Format::Mt940, std::slice::from_ref(&answer)), None);
+        let other = FinTSError::Dialog("x".to_owned());
+        assert_eq!(super::camt_despite(&other, Format::Camt, &[answer]), None);
     }
 
     #[test]

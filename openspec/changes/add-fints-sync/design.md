@@ -124,6 +124,13 @@ job is complete and which notices it carries. Booked and pending documents both 
 import; a pending document is passed on marked as such and the import counts all its entries as
 pending, whatever status they carry.
 
+The library reads the documents itself once the last page is in, and its reader is stricter
+than ours. At GLS on 2026-12-17 it refused the documents (`FinTSError::Camt`) after all five
+pages had arrived, the dialog still open. Since the documents go to our parser anyway, the
+adapter then takes them from the wire as on success. Our parser still refuses a bad one, so
+nothing is stored that it cannot read. The error log notes the step, and the next account
+runs in the same dialog.
+
 For an account without CAMT the adapter requests `Format::Mt940` and maps the library's booked
 `Transaction`s to `restgeld_core::TransactionData` (amount through an exact conversion to cents,
 `applicant_*` to counterparty, creditor ID, mandate, end-to-end ID, `purpose` to remittance, GVC

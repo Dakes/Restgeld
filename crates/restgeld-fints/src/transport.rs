@@ -132,6 +132,13 @@ impl BankTransport {
         self.trace.lock().unwrap_or_else(PoisonError::into_inner).as_mut().map_or_else(Vec::new, std::mem::take)
     }
 
+    /// Notes a decision of restgeld's own among the messages, for the error log.
+    pub(crate) fn remark(&self, text: &'static str) {
+        if let Some(lines) = self.trace.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            lines.push(format!("note: {text}"));
+        }
+    }
+
     /// Notes a text made safe by `debug::masked`, for the detailed error log.
     #[cfg(feature = "debug-log")]
     pub(crate) fn remark_masked(&self, text: &str) {
