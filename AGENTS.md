@@ -103,11 +103,6 @@ specs, tests, and README and CHANGELOG when users see it.
 
   The commit message says that the review was done.
 
-**Packaging**
-
-- A file compiled into a crate (`include_str!`, `include_bytes!`) that is not a migration, locale
-  or font must also pass the source filter in `flake.nix`; otherwise only `nix build` fails.
-
 ## Languages
 
 Code, comments, identifiers, commit messages, specs and docs are English. The UI ships German and
@@ -132,8 +127,10 @@ for a scratch database); don't build an AppImage for that.
 Tags are plain `x.y.z` (`0.1.0`, no `v`) and equal the workspace version in `Cargo.toml`; the
 release workflow fails otherwise. The maintainer releases with `packaging/release.sh
 <patch|minor|major|x.y.z>`, which sets the version, dates the `CHANGELOG.md` section, commits, tags
-and pushes. Keep new changes under `## [Unreleased]` at the top of the CHANGELOG. Agents never
-push tags or create releases. Started by hand (Actions → Release → Run workflow), the release
+and pushes. After publishing, the release workflow pins the AppImage for the Nix flake
+(`packaging/nix/release.json`) with its own commit on `main`: pull before the next change. Keep
+new changes under `## [Unreleased]` at the top of the CHANGELOG. Agents never push tags or
+create releases. Started by hand (Actions → Release → Run workflow), the release
 workflow builds the AppImage and the Windows zip for download and publishes nothing: the way to
 try a build, above all the Windows one, before tagging. Windows builds only on Windows (GPUI
 compiles its shaders with `fxc.exe`).

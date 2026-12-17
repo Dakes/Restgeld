@@ -433,23 +433,44 @@ it: every address that changed or is new is compared with the official list in `
 ### D15 Nix: the release binary by default
 
 `packaging/nix/release.json` holds `version`, `url` and `hash` of the newest release's AppImage.
-On x86_64 Linux `packages.default` fetches it with `fetchurl`, takes the `restgeld` binary out of
-it (`appimageTools.extract`), patches its interpreter and library paths with `autoPatchelfHook`
-against the same libraries the build from source uses, wraps it with the same `LD_LIBRARY_PATH`
-for Vulkan and Wayland, and installs the desktop file, icon and notices from the repository.
-`meta.sourceProvenance` says binary. `packages.from-source` is today's package; it sees only
-tracked files and so has no number. Someone with an own registration builds it with
-`overrideAttrs` setting `RESTGELD_FINTS_PRODUCT_ID`, described in the README.
+On x86_64 Linux `packages.default` fetches it with `fetchurl`, unpacks it
+(`appimageTools.extract`) and patches the `restgeld` binary's interpreter and library paths with
+`autoPatchelfHook`. The binary links only `libxcb`, `libxkbcommon` (with its X11 part),
+`libgcc_s` and glibc; everything else GPUI loads with `dlopen`, so a wrapper puts Wayland,
+Vulkan, the X11 libraries, fontconfig and freetype on `LD_LIBRARY_PATH`. Desktop file, icon,
+NOTICES, LICENSE and the font licence come from the AppImage, so they always match the version.
+`meta.sourceProvenance` says binary.
 
-The hash of a release cannot be known in the commit that is tagged, so the flake at a tag points
-to the previous release and `main` is updated afterwards: `packaging/release.sh pin <x.y.z>`
-fetches the published AppImage, writes `release.json`, commits that file alone and pushes. Until
-the first release with bank sync is pinned, the default package is the 0.1.0 binary.
+A flake can fetch only what it knows the hash of: a link to the latest release would either keep
+a stale copy from the store or fail with a hash mismatch after the next release. A pinned file
+also makes an update visible: when it names a new release, `nix flake update` gives the user a
+new package. The hash of a release cannot be known in the commit that is tagged, so the flake at
+a tag names the previous release. After publishing, the release workflow runs
+`packaging/nix/pin.sh <x.y.z>`, which downloads the published AppImage, writes `release.json`,
+and refuses a missing release and a version older than the pinned one. The workflow commits that
+file alone to `main` (`contents: write`; `main` has no branch protection) and pushes, rebasing
+onto `main` if it moved since the tag. Until the first release with bank sync, the pin names
+0.1.0.
+
+The flake builds nothing from source any more (decided by the maintainer on 2026-12-17: no
+leftovers of the old package). A build from source has no number anyway and so no bank sync;
+the dev shell stays for development, and someone with an own registration builds with cargo and
+`RESTGELD_FINTS_PRODUCT_ID`, as the README describes. `crane` leaves the inputs, and so does the
+source filter that every embedded file had to pass. Packages exist for x86_64 Linux only, as
+the AppImage; the dev shell stays on both systems.
+
+Verified in the sandbox on 2026-12-17: `nix flake check` evaluates; a dry run of the default
+package builds four small derivations (download, extract script, extraction, package) and no
+Rust; the 0.1.0 binary, patched against the nixpkgs libraries of the flake's lock, runs with no
+library from outside the store; `nix store prefetch-file` gives the same hash as `pin.sh`.
 
 Alternative `appimageTools.wrapType2` (run the AppImage in a container-like environment)
 rejected: it needs user namespaces and hides the host's Vulkan drivers behind its own file
-system; patching the binary reuses the wrapper that already works for the build from source.
-Alternative "a binary cache" rejected: a service to run and pay for.
+system; patching the binary reuses the wrapper that already worked for the build from source.
+Alternative "a binary cache" rejected: a service to run and pay for, and users evaluating the
+flake without the number would get a different derivation than the cached one.
+Alternative "the hash as a flake input in `flake.lock`" rejected: still a commit after each
+release, with the version only in a URL.
 
 ### D16 Detection over long histories
 
@@ -518,8 +539,11 @@ Other risks:
   Deutsche Kreditwirtschaft can replace a misused number.
 - [A bank changes its address between two releases] → that bank cannot be fetched until the next
   release; file import still works. Accepted in exchange for never typing an address.
-- [The Nix default package lags one commit behind a release] → the pin step is part of the
-  release routine in AGENTS.md; until it ran, users get the previous release.
+- [The Nix package lags one commit behind a release] → the release workflow pins right after
+  publishing; until that job ran, users get the previous release. Should `main` ever get branch
+  protection, the workflow's token needs a bypass for the pin commit, or the job fails.
+- [Nix users only on x86_64 Linux] → there is no AppImage for other systems; they build with
+  cargo in the dev shell, without bank sync unless they have an own registration.
 - [The session format changes with a library update] → sessions are rebuilt; a new approval may
   be needed once.
 - [More dependencies in a privacy app] → TLS and FinTS cannot be a few lines of our own; versions
@@ -529,8 +553,9 @@ Other risks:
 
 Migration `002` adds two tables and one nullable column. When it ships, its hash goes into
 `RELEASED`. Settings gain keys with defaults. Nothing connects to a bank until the user connects
-one, so an update changes no behaviour by itself. The flake's default package changes from a
-build from source to the release binary; `packages.from-source` keeps the old behaviour.
+one, so an update changes no behaviour by itself. The flake's package changes from a build from
+source to the release binary, for x86_64 Linux only; the flake builds nothing from source any
+more.
 Rollback: a release without the feature ignores the new settings keys; the database of a newer
 version is refused by an older one as today.
 

@@ -24,6 +24,12 @@ versions follow [Semantic Versioning](https://semver.org/).
   on the clipboard, to pass on with a bug report; the same log goes to the terminal. It holds no
   names, account numbers, amounts, texts of the bank or login data.
 
+### Changed
+
+- Nix: the flake's package is the official release binary for x86_64 Linux, made to run on
+  NixOS, so nothing is compiled and bank sync works. The flake no longer builds restgeld from
+  source; its dev shell stays.
+
 ## [0.1.0] - 2026-12-13
 
 The first release.

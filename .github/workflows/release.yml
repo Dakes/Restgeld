@@ -120,3 +120,34 @@ jobs:
         with:
           files: dist/restgeld-*
           fail_on_unmatched_files: true
+
+  # The flake installs the published AppImage by its hash, which exists only now: pin it and push
+  # the pin to main (build-and-release: Release binary pinned for Nix).
+  pin-nix:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Pin the release
+        run: bash packaging/nix/pin.sh "$VERSION"
+      - name: Commit the pin to main
+        run: |
+          if git diff --quiet -- packaging/nix/release.json; then
+            echo "packaging/nix/release.json already names $VERSION"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Nix: pin release $VERSION" -- packaging/nix/release.json
+          # main may have moved since the tag; the pin touches only its own file.
+          for _ in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --rebase origin main
+          done
+          exit 1

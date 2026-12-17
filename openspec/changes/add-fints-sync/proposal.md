@@ -25,7 +25,8 @@ bookings from German banks itself, directly from the bank and without any servic
   in the UI and has no bank sync; there is no way to enter a number at run time. The maintainer's
   local builds read it from a git-ignored file.
 - **BREAKING** for Nix users: the flake's default package becomes the official release binary
-  (with bank sync, nothing to compile); the build from source moves to `packages.from-source`.
+  (with bank sync, nothing to compile), for x86_64 Linux only; the flake no longer builds the app
+  from source. The release workflow pins each new release for the flake with a commit on `main`.
 - A developer tool that checks, outside the app, whether a bank accepts the registration number
   and whether the FinTS library gets through a login and a fetch at that bank. It prints counts
   and return codes only.
@@ -62,7 +63,8 @@ bookings from German banks itself, directly from the bank and without any servic
   the setting "Fetch at start", both locale files, fetch orchestration next to the file import.
 - `.github/workflows/release.yml`: the secret `FINTS_PRODUCT_ID` reaches both build steps; a tag
   without it fails.
-- `flake.nix`, `packaging/nix/release.json`, `packaging/release.sh` (pin step).
+- `flake.nix` (without `crane`), `packaging/nix/release.json`, `packaging/nix/pin.sh`,
+  `.github/workflows/release.yml` (job `pin-nix`).
 - README, README.de, CHANGELOG, NOTICES (new MIT notices, Mozilla's root CA list, the bank
   directory inside the library), AGENTS.md (privacy principle: FinTS is no longer "planned"; where the
   number lives; the release routine).

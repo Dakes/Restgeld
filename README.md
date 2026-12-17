@@ -160,7 +160,9 @@ version is new and less tested than the one for Linux.
 
 ### Nix / NixOS
 
-The repository is a Nix flake. Try restgeld without installing it:
+The repository is a Nix flake. Its package is the official release for x86_64 Linux, the same
+binary as the AppImage, made to run on NixOS; nothing is compiled. Try restgeld without
+installing it:
 
 ```sh
 nix run github:Dakes/Restgeld
@@ -178,8 +180,8 @@ environment.systemPackages = [ inputs.restgeld.packages.${pkgs.stdenv.hostPlatfo
 ```
 
 With Home Manager the same package goes into `home.packages`; without a system flake,
-`nix profile install github:Dakes/Restgeld` installs it for your user. There is no binary cache,
-so Nix compiles restgeld on your machine the first time, which takes several minutes.
+`nix profile install github:Dakes/Restgeld` installs it for your user. A new release arrives with
+`nix flake update` in your system flake, or with `nix profile upgrade --all`.
 
 ### Try it with made-up data
 

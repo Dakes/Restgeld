@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Makes a release (build-and-release: Release script): sets the version in Cargo.toml and
 # Cargo.lock, dates the top CHANGELOG section, commits "Release x.y.z", tags x.y.z and pushes main
-# and the tag; the tag starts .github/workflows/release.yml, which builds the AppImage.
+# and the tag; the tag starts .github/workflows/release.yml, which builds and publishes the
+# AppImage and the Windows zip, then commits the Nix pin of the AppImage to main.
 #
 #   packaging/release.sh patch|minor|major   bump the latest x.y.z tag
 #   packaging/release.sh 0.1.0               an explicit version (needed for the first release)
@@ -86,3 +87,4 @@ for i in 5 4 3 2 1; do
 done
 echo " pushing now"
 git push --atomic origin main "$version"
+echo "The release workflow commits the Nix pin to main when it is done: git pull afterwards."

@@ -10,9 +10,6 @@ rust-version = "1.100"
 # An application, not a library: nothing goes to crates.io.
 publish = false
 
-[workspace.metadata.crane]
-name = "restgeld"
-
 [workspace.dependencies]
 restgeld-core = { path = "crates/restgeld-core" }
 restgeld-camt = { path = "crates/restgeld-camt" }

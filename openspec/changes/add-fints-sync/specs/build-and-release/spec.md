@@ -18,7 +18,7 @@ The release workflow SHALL pass the FinTS product registration number from the r
 - **THEN** both files are built and run, and the app says that this build has no FinTS registration
 
 ### Requirement: Builds without the registration
-Every build without the number (continuous integration, a build from source with Nix, a contributor's `cargo build`) SHALL compile, pass the tests and run. A build SHALL take the number only at compile time: from the variable `RESTGELD_FINTS_PRODUCT_ID`, otherwise from the git-ignored file `data/fints/product-registration.txt` when it exists. A number that is set but malformed SHALL fail the build with a message that does not repeat it.
+Every build without the number (continuous integration, a contributor's `cargo build`) SHALL compile, pass the tests and run. A build SHALL take the number only at compile time: from the variable `RESTGELD_FINTS_PRODUCT_ID`, otherwise from the git-ignored file `data/fints/product-registration.txt` when it exists. A number that is set but malformed SHALL fail the build with a message that does not repeat it.
 
 #### Scenario: Contributor build
 - **WHEN** someone clones the repository and runs `cargo build -p restgeld`
@@ -37,20 +37,24 @@ Every build without the number (continuous integration, a build from source with
 - **THEN** the build fails saying that the FinTS product number must be 1 to 25 letters and digits, without printing the value
 
 ### Requirement: Release binary pinned for Nix
-The repository SHALL hold, in one file, the version, download address and hash of the newest release's Linux binary. `packaging/release.sh` SHALL offer a step that the maintainer runs once the release workflow has published: it SHALL fetch that release's binary, write the three values, and commit and push that file alone. It SHALL refuse when the release or its binary does not exist.
+The repository SHALL hold, in one file, the version, download address and hash of the newest release's Linux binary. After publishing a release, the release workflow SHALL fetch that release's binary as published, write the three values, and commit that file alone to `main` and push it. The pin step SHALL refuse a release whose binary does not exist and a version older than the pinned one, and then change nothing.
 
 #### Scenario: After a release
-- **WHEN** release 0.2.0 is published and the maintainer runs the pin step for 0.2.0
-- **THEN** the file names 0.2.0 with the hash of its Linux binary, and one commit holding only that file is pushed
+- **WHEN** the release workflow has published release 0.2.0
+- **THEN** one commit on `main` holds only the file, which names 0.2.0 with the hash of its Linux binary
 
 #### Scenario: Release not there yet
-- **WHEN** the maintainer runs the pin step while the release workflow is still building
-- **THEN** the step fails saying that release 0.2.0 has no Linux binary yet, and changes nothing
+- **WHEN** the pin step runs for 0.2.0 before its Linux binary is published
+- **THEN** it fails saying that release 0.2.0 has no Linux binary yet, and changes nothing
+
+#### Scenario: Older version
+- **WHEN** the file names 0.3.0 and the pin step runs for 0.2.0
+- **THEN** it fails saying that 0.2.0 is older than the pinned 0.3.0, and changes nothing
 
 ## MODIFIED Requirements
 
 ### Requirement: Nix package
-On x86_64 Linux the flake SHALL expose as `packages.default` and `apps.default` the official release binary, fetched by pinned hash and made runnable on NixOS, so that `nix run` and an installation through the flake give the app with bank sync and without compiling. The build from source SHALL stay available as `packages.from-source` and SHALL be the default on other systems.
+On x86_64 Linux the flake SHALL expose as `packages.default` and `apps.default` the official release binary named in the pinned file, fetched by its hash and made runnable on NixOS, so that `nix run` and an installation through the flake give the app with bank sync and without compiling. The flake SHALL NOT build the app from source; its dev shell stays the way to build it.
 
 #### Scenario: nix run
 - **WHEN** a NixOS user runs `nix run github:<owner>/restgeld`
@@ -60,6 +64,6 @@ On x86_64 Linux the flake SHALL expose as `packages.default` and `apps.default` 
 - **WHEN** a NixOS user installs `packages.default` from the flake after a release with bank sync was pinned
 - **THEN** nothing is compiled on their machine and "Accounts" offers "Connect a bank"
 
-#### Scenario: From source
-- **WHEN** a user builds `packages.from-source`
-- **THEN** the app is compiled on their machine and runs, without bank sync
+#### Scenario: New release
+- **WHEN** a NixOS user updates their flake inputs after the release workflow pinned a new release
+- **THEN** Nix fetches the new release and installs it in place of the old one

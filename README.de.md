@@ -170,7 +170,9 @@ und weniger erprobt als die für Linux.
 
 ### Nix / NixOS
 
-Das Repository ist ein Nix-Flake. Ohne Installation ausprobieren:
+Das Repository ist ein Nix-Flake. Sein Paket ist das offizielle Release für x86_64-Linux, dasselbe
+Programm wie im AppImage, für NixOS lauffähig gemacht; kompiliert wird nichts. Ohne Installation
+ausprobieren:
 
 ```sh
 nix run github:Dakes/Restgeld
@@ -188,8 +190,8 @@ environment.systemPackages = [ inputs.restgeld.packages.${pkgs.stdenv.hostPlatfo
 ```
 
 Mit Home Manager kommt dasselbe Paket in `home.packages`; ohne System-Flake installiert
-`nix profile install github:Dakes/Restgeld` es für deinen Benutzer. Einen Binär-Cache gibt es
-nicht, deshalb baut Nix restgeld beim ersten Mal auf deinem Rechner; das dauert einige Minuten.
+`nix profile install github:Dakes/Restgeld` es für deinen Benutzer. Ein neues Release kommt mit
+`nix flake update` in deinem System-Flake oder mit `nix profile upgrade --all`.
 
 ### Mit erfundenen Daten ausprobieren
 
