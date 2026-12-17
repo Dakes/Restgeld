@@ -82,6 +82,23 @@ fn file_then_fetch_and_fetch_then_file_store_once() {
     assert_eq!(store.transactions(Some(account)).unwrap().len(), 3);
 }
 
+#[test]
+fn fetched_transactions_are_told_from_file_ones() {
+    let (mut store, account) = store();
+    file(&mut store, account, &[tx(3, 5, -300, "C")]);
+    // The file's booking comes again: it stays the file's.
+    fetch(&mut store, account, FetchFormat::Camt, &[tx(3, 5, -300, "C"), tx(4, 2, -500, "E")]);
+    let fetched = store.fetched_transactions().unwrap();
+    let names: Vec<_> = store
+        .transactions(Some(account))
+        .unwrap()
+        .into_iter()
+        .filter(|t| fetched.contains(&t.id))
+        .map(|t| t.data.counterparty_name.unwrap())
+        .collect();
+    assert_eq!(names, ["E"]);
+}
+
 // bank-sync: Overlapping MT940 fetches.
 #[test]
 fn overlapping_mt940_fetches_store_once() {

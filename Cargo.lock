@@ -5104,6 +5104,7 @@ dependencies = [
  "restgeld-core",
  "restgeld-fints",
  "restgeld-store",
+ "rpassword",
  "rust-i18n",
  "serde",
  "tempfile",

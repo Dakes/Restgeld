@@ -1,6 +1,6 @@
 //! Accounts, imported transactions, balances and transfer links (add-camt-import design D2–D6).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use restgeld_core::{
@@ -494,6 +494,15 @@ impl Store {
         );
         let mut st = self.conn().prepare(&sql)?;
         Ok(st.query_map([account.map(|a| a.0)], tx_from_row)?.collect::<Result<_, _>>()?)
+    }
+
+    /// The transactions a bank fetch stored, as opposed to export files; for the check tools.
+    pub fn fetched_transactions(&self) -> Result<HashSet<TransactionId>, StoreError> {
+        let mut st = self.conn().prepare(
+            "SELECT t.id FROM transactions t JOIN imports i ON i.id = t.import_id WHERE i.file_name LIKE ?1",
+        )?;
+        let ids = st.query_map([format!("{FETCH_MARKER}%")], |r| r.get(0).map(TransactionId))?;
+        Ok(ids.collect::<Result<_, _>>()?)
     }
 
     pub fn transaction(&self, id: TransactionId) -> Result<Option<Transaction>, StoreError> {

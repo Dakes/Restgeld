@@ -91,6 +91,7 @@
 - [x] 6.12 CAMT the library cannot read goes to restgeld's parser all the same (design D3); test `camt_the_library_cannot_read_still_goes_to_restgelds_parser`
   - 2026-12-17: the error log of the maintainer's first live fetch at GLS showed the approval given and five pages of CAMT received (3040 four times, then 0020). After that the library's own CAMT reader failed, and both accounts failed with it. With this change the maintainer's next fetch went through without errors.
 - [ ] 6.9 Live check by the maintainer on a copy of the real database (`--data-dir`): a CAMT fetch over a period already imported from files reports 0 new for that period; record only the counts in this file. A difference stops the change here
+  - 2026-12-17: the tool for it is `cargo run -p restgeld --example check_import -- --db <copy>`. Per account it prints the bookings from files and from the bank, which fields each source fills, and the bank bookings inside the files' period that have a file booking of the same day and amount (one booking stored twice). It also prints which fields differ in those pairs, and the series analysis. Test `fetched_transactions_are_told_from_file_ones`. Asked for because salary was detected after a file import but not after a fetch.
 - [ ] 6.10 Detection on MT940: `check_import`-style aggregate output for a scratch database filled by an MT940 fetch of GLS, compared with the same period from CAMT (series found, counts only); record the comparison here and fix the mapping where a structured field got lost
 
 ## 7. Settings and encryption

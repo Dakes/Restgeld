@@ -39,6 +39,8 @@ embed-resource.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The passphrase prompt of examples/check_import.rs --db, without echo.
+rpassword = "7"
 gpui = { workspace = true, features = ["test-support"] }
 
 [lints]
