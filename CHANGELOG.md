@@ -31,6 +31,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 - Detection over long histories, as a first fetch brings them: a salary or other series whose
   older bookings no longer fit (an earlier pay level, payday or a long gap) is found from its last
   12 months.
+- Spending groups: a shop with purchases in half of the last six months is a habit now (before:
+  two thirds), outside supermarkets, drugstores and fuel with one and a half purchases per such
+  month on average (before: two). A group ends three of its periods (weeks or months) after its
+  last purchase (before: two).
 - Nix: the flake's package is the official release binary for x86_64 Linux, made to run on
   NixOS, so nothing is compiled and bank sync works. The flake no longer builds restgeld from
   source; its dev shell stays.

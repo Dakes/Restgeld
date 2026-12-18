@@ -238,9 +238,9 @@ fn mixed_state_sections(cx: &mut TestAppContext) {
     });
     advance(&view, &mut cx, motion::ACTION_BUDGET);
 
-    // 3 undecided, 4 certain (rent, salary, Stadtwerke, savings plan) + 1 confirmed, 2 rejected,
-    // 1 ended.
-    assert_eq!(text(&view, &cx, "count-review").as_deref(), Some("3"));
+    // 4 undecided (REWE, EDEKA, Shell, ARAL), 4 certain (rent, salary, Stadtwerke, savings plan)
+    // + 1 confirmed, 2 rejected, 1 ended.
+    assert_eq!(text(&view, &cx, "count-review").as_deref(), Some("4"));
     assert_eq!(text(&view, &cx, "count-sure").as_deref(), Some("5"));
     assert_eq!(text(&view, &cx, "count-rejected").as_deref(), Some("2"));
     assert_eq!(text(&view, &cx, "count-ended").as_deref(), Some("1"));

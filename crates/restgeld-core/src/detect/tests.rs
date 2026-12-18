@@ -404,9 +404,9 @@ fn weekly_supermarket_group() {
 
 #[test]
 fn rare_spending_is_no_group() {
-    // Five pharmacy visits in three months: sporadic, not a habit.
-    let dates = [d(2026, 9, 3), d(2026, 9, 25), d(2026, 10, 14), d(2026, 11, 2), d(2026, 11, 21)];
-    let amounts = [-1290, -4550, -830, -2210, -1675];
+    // Four pharmacy visits in three months: about one a month is sporadic, not a habit.
+    let dates = [d(2026, 9, 3), d(2026, 9, 25), d(2026, 10, 14), d(2026, 11, 21)];
+    let amounts = [-1290, -4550, -830, -1675];
     let txs: Vec<Transaction> = dates
         .into_iter()
         .zip(amounts)
@@ -446,6 +446,55 @@ fn twice_a_month_becomes_a_monthly_group() {
         }
     );
     assert!(s.confidence <= 75);
+}
+
+#[test]
+fn an_everyday_chain_in_half_the_months_is_a_group() {
+    // Months ending 30 Nov: purchases in Nov, Aug and Jul (twice), none in Oct, Sep and Jun; the
+    // first one in May lies before the window.
+    let dates = [d(2026, 5, 12), d(2026, 7, 6), d(2026, 7, 20), d(2026, 8, 25), d(2026, 11, 14)];
+    let amounts = [-1990, -1745, -3120, -2655, -2380];
+    let txs: Vec<Transaction> =
+        dates.into_iter().zip(amounts).zip(1..).map(|((date, c), id)| named(id, date, c, "PENNY Markt 1234")).collect();
+    let s = only(run(&txs, d(2026, 11, 30)));
+    assert_eq!((s.cadence, s.ended), (Cadence::Monthly, false));
+    // Sums 23.80, 0, 0, 26.55, 48.65 and 0 over six months.
+    assert!(matches!(s.kind, SeriesKind::Group { average, .. } if average == Money::from_cents(-1650)), "{s:#?}");
+    // Without November only two of six months had purchases.
+    assert_eq!(run(&txs[..4], d(2026, 11, 30)), []);
+}
+
+#[test]
+fn one_and_a_half_purchases_per_month_with_purchases_make_a_habit() {
+    // A bakery in three of six months (Jun twice, Jul, Sep twice): five purchases.
+    let dates = [d(2026, 6, 6), d(2026, 6, 24), d(2026, 7, 15), d(2026, 9, 9), d(2026, 9, 27)];
+    let amounts = [-840, -1260, -975, -1130, -685];
+    let txs: Vec<Transaction> = dates
+        .into_iter()
+        .zip(amounts)
+        .zip(1..)
+        .map(|((date, c), id)| named(id, date, c, "Baeckerei Kornfeld"))
+        .collect();
+    let s = only(run(&txs, d(2026, 11, 30)));
+    assert_eq!((s.cadence, s.ended), (Cadence::Monthly, false));
+    assert!(matches!(s.kind, SeriesKind::Group { average, .. } if average == Money::from_cents(-815)), "{s:#?}");
+}
+
+#[test]
+fn a_spending_group_ends_after_three_empty_months() {
+    // Twice a month from March to mid-August, then no more.
+    let dates: Vec<NaiveDate> = (3..=8).flat_map(|m| [d(2026, m, 3), d(2026, m, 14)]).collect();
+    let txs: Vec<Transaction> = dates
+        .into_iter()
+        .zip(1..)
+        .map(|(date, id)| named(id, date, -(2200 + id * 370 % 1500), "tegut Markt 31"))
+        .collect();
+    // Two and a half months after 14 Aug: a pause a habit in half the months may take.
+    let s = only(run(&txs, d(2026, 10, 30)));
+    assert!(matches!(s.kind, SeriesKind::Group { .. }) && !s.ended, "{s:#?}");
+    // Three months plus tolerance after it: ended.
+    let s = only(run(&txs, d(2026, 11, 25)));
+    assert!(matches!(s.kind, SeriesKind::Group { .. }) && s.ended, "{s:#?}");
 }
 
 /// A `PayPal` direct debit as GLS exports it: one mandate for everything, no ultimate creditor, the
