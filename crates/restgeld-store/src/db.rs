@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 use rusqlite_migration::{M, Migrations};
 
 use crate::paths::DB_FILE;
@@ -44,6 +44,8 @@ pub enum StoreError {
     NewerSchema { version: usize, known: usize },
     #[error("{}", revert_target_text(*from, *target))]
     RevertTarget { from: usize, target: usize },
+    #[error("the database is at schema version {version}, this build has {known}; it is only read, not migrated")]
+    OtherSchema { version: usize, known: usize },
 }
 
 fn revert_target_text(from: usize, target: usize) -> String {
@@ -138,7 +140,11 @@ fn is_not_a_database(e: &rusqlite::Error) -> bool {
 
 /// Opens a connection, applies the key (if any) and checks that the key fits.
 fn connect(path: &Path, key: Option<&Passphrase>) -> Result<Connection, StoreError> {
-    let conn = Connection::open(path)?;
+    connect_with(path, key, OpenFlags::default())
+}
+
+fn connect_with(path: &Path, key: Option<&Passphrase>, flags: OpenFlags) -> Result<Connection, StoreError> {
+    let conn = Connection::open_with_flags(path, flags)?;
     // A wrong password is an expected outcome; keep SQLCipher from logging it to stderr.
     let _ = conn.pragma_update(None, "cipher_log_level", "NONE");
     if let Some(key) = key {
@@ -331,6 +337,24 @@ impl Store {
         std::fs::copy(&path, &backup)?;
         migrations().to_version(&mut conn, target)?;
         Ok(Reverted { from, backup })
+    }
+
+    /// Opens an existing database read-only and without migrating it, for developer tools that
+    /// look at a real database (`check_import --db`): nothing in it can change. Refuses a database
+    /// whose schema version is not this build's.
+    pub fn open_read_only(data_dir: &Path, key: Option<Passphrase>) -> Result<Self, StoreError> {
+        let path = data_dir.join(DB_FILE);
+        if !path.exists() {
+            return Err(StoreError::Missing(data_dir.to_path_buf()));
+        }
+        let conn =
+            connect_with(&path, key.as_ref(), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let version = usize::try_from(version).unwrap_or(0);
+        if version != MIGRATIONS.len() {
+            return Err(StoreError::OtherSchema { version, known: MIGRATIONS.len() });
+        }
+        Ok(Self { conn, data_dir: data_dir.to_path_buf(), key })
     }
 
     /// An unencrypted in-memory database for tests.
@@ -673,6 +697,34 @@ mod tests {
         std::fs::write(&leftover, b"plain copy").unwrap();
         drop(Store::open(dir.path(), None).unwrap());
         assert!(!leftover.exists());
+    }
+
+    /// `check_import --db` reads the app's own database: nothing may change it.
+    #[test]
+    fn read_only_open_neither_migrates_nor_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::create(dir.path(), Some(pw("pass word"))).unwrap();
+        s.set_meta("k", "v").unwrap();
+        drop(s);
+        let before = std::fs::read(dir.path().join(DB_FILE)).unwrap();
+
+        let ro = Store::open_read_only(dir.path(), Some(pw("pass word"))).unwrap();
+        assert_eq!(ro.meta("k").unwrap().as_deref(), Some("v"));
+        assert!(ro.set_meta("k", "w").is_err(), "read-only");
+        assert!(matches!(Store::open_read_only(dir.path(), Some(pw("wrong"))), Err(StoreError::WrongPassphrase)));
+        drop(ro);
+        assert_eq!(std::fs::read(dir.path().join(DB_FILE)).unwrap(), before, "file unchanged");
+
+        // An older schema is refused, not migrated.
+        let old = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(old.path().join(DB_FILE)).unwrap();
+        migrations().to_version(&mut conn, 1).unwrap();
+        drop(conn);
+        let e = Store::open_read_only(old.path(), None).unwrap_err();
+        assert!(matches!(e, StoreError::OtherSchema { version: 1, known } if known == MIGRATIONS.len()), "{e}");
+        let conn = Connection::open(old.path().join(DB_FILE)).unwrap();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 1);
     }
 
     #[test]

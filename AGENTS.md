@@ -57,7 +57,7 @@ specs, tests, and README and CHANGELOG when users see it.
 - One migration per branch (merge request): a branch adds at most one migration file, and every
   further schema change of that branch goes into the same file until it is merged. Only
   development databases have run it by then. Before changing it, take them back with the code
-  that ran it: `cargo run -p restgeld-store --example revert_db -- <data-dir> <version before>`
+  that ran it: `cargo run -p restgeld-store --example revert_db -- [<data-dir>] <version before>`
   (keeps a copy of the database next to it).
 - Every migration after `001` comes with a `<name>.down.sql` that undoes it exactly; the test
   `every_migration_reverts_to_the_schema_before_it` checks that.

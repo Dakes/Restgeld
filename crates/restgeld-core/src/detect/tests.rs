@@ -614,6 +614,58 @@ fn girocard_debits_with_a_mandate_per_purchase_form_one_group() {
     assert!(s.confidence <= 75);
 }
 
+/// A debit card of the bank (girocard and credit card in one): the card issuer debits every
+/// purchase with its own creditor ID and a new mandate, the shop as ultimate creditor. No series
+/// may hold purchases of two shops (recurrence-detection: Single-use mandates).
+#[test]
+fn a_card_issuer_does_not_bundle_different_shops() {
+    let shops = ["NETTO Marken-Discount", "REWE Markt", "Aral Tankstelle", "Buchhandlung Lesezeichen"];
+    let mut txs = vec![];
+    let mut id = 0i64;
+    for month in 6u32..=11 {
+        for day in [4u32, 12, 19, 26] {
+            id += 1;
+            let shop = shops[usize::try_from(id * 3 + i64::from(month)).unwrap() % shops.len()];
+            let mut t = named(id, d(2026, month, day), -(1_200 + (id % 5) * 700), "Musterbank Kartenservice");
+            t.data.creditor_id = Some("DE98ZZZ09999999999".into());
+            t.data.mandate_ref = Some(format!("KRT{id:08}"));
+            t.data.ultimate_counterparty = Some(shop.into());
+            txs.push(t);
+        }
+    }
+    let shop_of: HashMap<TransactionId, String> =
+        txs.iter().map(|t| (t.id, t.data.ultimate_counterparty.clone().unwrap())).collect();
+    let found = run(&txs, d(2026, 11, 30));
+    for s in &found {
+        let shops: HashSet<&String> = s.members.iter().map(|id| &shop_of[id]).collect();
+        assert_eq!(shops.len(), 1, "a series across shops: {s:#?}");
+    }
+    // Each shop is a counterparty of its own: NETTO, visited every month, is a group.
+    assert!(found.iter().any(|s| shop_of[&s.members[0]].starts_with("NETTO")), "{found:#?}");
+}
+
+/// One drugstore chain with one creditor ID for all its branches; the ultimate creditor names
+/// the branch. One brand: all branches are one spending group.
+#[test]
+fn a_chain_with_one_creditor_for_its_branches_stays_one_group() {
+    let branches = ["dm-drogerie markt Musterstadt", "dm-drogerie markt Nordstadt", "dm-drogerie markt Suedstadt"];
+    let mut txs = vec![];
+    let mut id = 0i64;
+    for month in 6u32..=11 {
+        for day in [5u32, 16, 25] {
+            id += 1;
+            let mut t = named(id, d(2026, month, day), -(900 + (id % 4) * 650), "Zahlungsnetz GmbH");
+            t.data.creditor_id = Some("DE55ZZZ00000654321".into());
+            t.data.mandate_ref = Some(format!("ELV{id:08}"));
+            t.data.ultimate_counterparty = Some(branches[usize::try_from(id).unwrap() % branches.len()].into());
+            txs.push(t);
+        }
+    }
+    let s = only(run(&txs, d(2026, 11, 30)));
+    assert!(matches!(s.kind, SeriesKind::Group { .. }), "{:?}", s.kind);
+    assert_eq!(s.members.len(), 18, "all branches");
+}
+
 /// The shape of real Netto purchases in the last six months: 1, 0, 1, 0, 1, 1. A supermarket is
 /// an everyday need, so that is a habit; the same shape at a marketplace is not.
 #[test]

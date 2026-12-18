@@ -135,30 +135,45 @@ fn party_key(tx: &Transaction, card_account: bool) -> Option<SeriesKey> {
 }
 
 /// Creditors that issue a new mandate for (nearly) every booking — girocard direct debits (ELV)
-/// at EDEKA or Netto, Adyen — mapped to whether they are payment processors. There the mandate
-/// identifies one purchase, not a contract (recurrence-detection: Single-use mandates).
+/// at EDEKA or Netto, Adyen, a bank's debit card — mapped to whether they collect for others.
+/// There the mandate identifies one purchase, not a contract (recurrence-detection: Single-use
+/// mandates). A creditor collects for others when it is a payment processor, or when its
+/// ultimate creditors name two or more brands (the card issuer that debits NETTO and REWE);
+/// a merchant's own creditor names one brand, also across its branches.
 pub(crate) fn single_use_mandates(transactions: &[Transaction]) -> HashMap<String, bool> {
-    let mut seen: HashMap<String, (usize, HashSet<&str>, usize)> = HashMap::new();
+    #[derive(Default)]
+    struct Seen<'a> {
+        bookings: usize,
+        mandates: HashSet<&'a str>,
+        processors: usize,
+        brands: HashSet<String>,
+    }
+    let mut seen: HashMap<String, Seen> = HashMap::new();
     for t in transactions {
         let d = &t.data;
         if let (Some(creditor), Some(mandate)) =
             (non_empty(d.creditor_id.as_deref()), non_empty(d.mandate_ref.as_deref()))
         {
             let entry = seen.entry(creditor.to_uppercase()).or_default();
-            entry.0 += 1;
-            entry.1.insert(mandate);
-            entry.2 += usize::from(d.counterparty_name.as_deref().is_some_and(is_payment_processor));
+            entry.bookings += 1;
+            entry.mandates.insert(mandate);
+            entry.processors += usize::from(d.counterparty_name.as_deref().is_some_and(is_payment_processor));
+            if let Some(brand) =
+                normalised(d.ultimate_counterparty.as_deref()).and_then(|n| n.split(' ').next().map(str::to_owned))
+            {
+                entry.brands.insert(brand);
+            }
         }
     }
     seen.into_iter()
-        .filter(|(_, (n, mandates, _))| *n >= 3 && mandates.len() * 5 >= n * 4)
-        .map(|(creditor, (n, _, processors))| (creditor, processors * 2 > n))
+        .filter(|(_, s)| s.bookings >= 3 && s.mandates.len() * 5 >= s.bookings * 4)
+        .map(|(creditor, s)| (creditor, s.processors * 2 > s.bookings || s.brands.len() >= 2))
         .collect()
 }
 
 /// For a creditor with single-use mandates: a merchant's own creditor ID names the merchant (one
-/// key for all its purchases, whatever name or ultimate creditor the export shows); a payment
-/// processor's keeps the merchant (`via`) apart.
+/// key for all its purchases, whatever name or ultimate creditor the export shows); one that
+/// collects for others (a payment processor, a card issuer) keeps the merchant (`via`) apart.
 pub(crate) fn without_single_use_mandate(key: SeriesKey, single_use: &HashMap<String, bool>) -> SeriesKey {
     match key.party {
         Party::Mandate { creditor_id, via, .. } if single_use.contains_key(&creditor_id) => {

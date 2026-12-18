@@ -27,8 +27,8 @@ pub fn store_error(e: &StoreError) -> String {
         StoreError::Io(source) => t!("error.store.io", detail = source).into_owned(),
         StoreError::Sqlite(source) => t!("error.store.database", detail = source).into_owned(),
         StoreError::Migration(source) => t!("error.store.migration", detail = source).into_owned(),
-        // Only the developer tool `revert_db` reverts; the app never meets these.
-        StoreError::NewerSchema { .. } | StoreError::RevertTarget { .. } => {
+        // Only the developer tools (`revert_db`, `check_import --db`) meet these, never the app.
+        StoreError::NewerSchema { .. } | StoreError::RevertTarget { .. } | StoreError::OtherSchema { .. } => {
             t!("error.store.migration", detail = e).into_owned()
         }
     }

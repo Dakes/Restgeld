@@ -3,9 +3,10 @@
 //!
 //! `cargo run -p restgeld --example check_import -- <xml-or-zip>...`
 //!
-//! With `--db <data-dir>` it reads an existing database instead, such as a copy of the app's
-//! filled by files and by fetches, and compares the bookings of both sources. Only on a copy:
-//! opening brings a database to the newest schema.
+//! Without files (or with `--db [<data-dir>]`) it reads an existing database instead, by default
+//! the app's own, filled by files and by fetches, and compares the bookings of both sources. It
+//! opens the database read-only and never migrates it; a database of another schema version is
+//! refused.
 
 use std::{collections::HashMap, path::Path};
 
@@ -14,10 +15,16 @@ use restgeld_store::{ImportBatch, NewAccount, Passphrase, Store};
 
 fn main() {
     let paths: Vec<String> = std::env::args().skip(1).collect();
-    if let [flag, dir] = paths.as_slice()
-        && flag == "--db"
-    {
-        return check_database(Path::new(dir));
+    match paths.as_slice() {
+        [flag, dir] if flag == "--db" => return check_database(Path::new(dir)),
+        // No files: the app's own database, where the app looks for it (read-only).
+        [] => return check_database(&default_data_dir()),
+        [flag] if flag == "--db" => return check_database(&default_data_dir()),
+        _ if paths.iter().any(|p| p.starts_with("--")) => {
+            eprintln!("usage: check_import [--db [<data-dir>]]   or   check_import <xml-or-zip>...");
+            std::process::exit(2);
+        }
+        _ => {}
     }
     let mut store = Store::open_in_memory().expect("in-memory store");
     for round in 1..=2 {
@@ -125,11 +132,29 @@ const FIELDS: [Field; 12] = [
 /// `--db`: the bookings of an existing database by source (export files or bank fetch), which
 /// fields each source fills, and how the bookings of both sources on the same day with the same
 /// amount differ. Then the same analysis as for files. Counts only.
+fn fail(message: &str) -> ! {
+    eprintln!("check_import: {message}");
+    std::process::exit(1)
+}
+
+/// The data directory the app uses: `RESTGELD_DATA_DIR`, else the platform's.
+fn default_data_dir() -> std::path::PathBuf {
+    use restgeld_store::paths::{DATA_DIR_ENV, resolve_data_dir};
+    resolve_data_dir(None, std::env::var_os(DATA_DIR_ENV)).expect("a home directory for the default data directory")
+}
+
 fn check_database(dir: &Path) {
-    let store = Store::open(dir, None).unwrap_or_else(|_| {
-        let pass = rpassword::prompt_password("database passphrase (not shown): ").expect("a passphrase");
-        Store::open(dir, Some(Passphrase::new(pass))).expect("the database opens")
-    });
+    println!("database: {}", dir.display());
+    // Read-only and not migrated: the app's own database can be checked in place.
+    let key = match Store::probe(dir) {
+        Ok(restgeld_store::DbState::Encrypted) => Some(Passphrase::new(
+            rpassword::prompt_password("database passphrase (not shown): ").expect("a passphrase"),
+        )),
+        Ok(restgeld_store::DbState::Plain) => None,
+        Ok(restgeld_store::DbState::NoDatabase) => fail(&format!("no restgeld database in {}", dir.display())),
+        Err(e) => fail(&e.to_string()),
+    };
+    let store = Store::open_read_only(dir, key).unwrap_or_else(|e| fail(&e.to_string()));
     let accounts = store.accounts().unwrap();
     let fetched = store.fetched_transactions().unwrap();
     for (n, account) in accounts.iter().enumerate() {
@@ -313,6 +338,7 @@ fn analysis_counts(store: &Store, accounts: &[restgeld_core::Account]) {
             same.len().saturating_sub(s.detected.members.len()),
         );
     }
+    mixed_series(&a, &txs);
     // Every counting series' monthly amount as % of the average monthly debits of the last
     // 6 months (no names or euros), to spot a series that inflates the forecast.
     let six_months_debits: i64 = txs
@@ -497,6 +523,81 @@ fn detection_of(
 
 /// Masks a text: letters become `a`/`A`, digits `9`; spaces and punctuation stay. A few known
 /// payment-processor phrases stay readable, so their position in the text shows.
+/// Series whose bookings name two or more counterparties: what their key is made of and which
+/// fields the bookings share, to find an IBAN, creditor or name that bundles different shops
+/// (a card clearing account). Counts and kinds only, no names, IBANs or texts.
+fn mixed_series(a: &restgeld::analysis::Analysis, txs: &[Transaction]) {
+    use std::collections::HashSet;
+
+    use restgeld_core::detect::{is_payment_processor, normalise_name, remittance_merchant};
+
+    fn distinct<'t>(
+        members: &[&'t Transaction],
+        field: impl Fn(&'t TransactionData) -> Option<&'t str>,
+    ) -> (usize, usize) {
+        let values: Vec<&str> =
+            members.iter().filter_map(|t| field(&t.data)).map(str::trim).filter(|s| !s.is_empty()).collect();
+        let missing = members.len() - values.len();
+        (values.into_iter().collect::<HashSet<_>>().len(), missing)
+    }
+
+    for s in &a.series {
+        let members: Vec<&Transaction> =
+            s.detected.members.iter().filter_map(|id| txs.iter().find(|t| t.id == *id)).collect();
+        let names: HashSet<String> =
+            members.iter().filter_map(|t| t.data.counterparty_name.as_deref()).map(normalise_name).collect();
+        // The name the app shows: the ultimate party, else the counterparty, else the merchant
+        // of the remittance text.
+        let shown: HashSet<String> = members
+            .iter()
+            .filter_map(|t| {
+                [t.data.ultimate_counterparty.as_deref(), t.data.counterparty_name.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .chain(t.data.remittance.as_deref().map(remittance_merchant))
+                    .map(normalise_name)
+                    .find(|n| !n.is_empty())
+            })
+            .collect();
+        if names.len() < 2 && shown.len() < 2 && !s.is_group() {
+            continue;
+        }
+        let no_name = members.iter().filter(|t| t.data.counterparty_name.as_deref().is_none_or(str::is_empty)).count();
+        let merchants: HashSet<String> = members
+            .iter()
+            .filter_map(|t| t.data.remittance.as_deref())
+            .map(|r| normalise_name(remittance_merchant(r)))
+            .collect();
+        let key = match &s.detected.key.party {
+            Party::Mandate { mandate_ref, via, .. } => format!(
+                "mandate (reference {}, merchant via {})",
+                if mandate_ref.is_empty() { "dropped as single-use" } else { "kept" },
+                via.is_some()
+            ),
+            Party::Iban { via, .. } => format!("IBAN (merchant via {})", via.is_some()),
+            Party::Name(_) => "name".to_owned(),
+        };
+        let (ibans, no_iban) = distinct(&members, |d| d.counterparty_iban.as_deref());
+        let (creditors, no_creditor) = distinct(&members, |d| d.creditor_id.as_deref());
+        let (mandates, no_mandate) = distinct(&members, |d| d.mandate_ref.as_deref());
+        let (ultimates, _) = distinct(&members, |d| d.ultimate_counterparty.as_deref());
+        let slashes = members.iter().filter(|t| t.data.remittance.as_deref().is_some_and(|r| r.contains("//"))).count();
+        let processors =
+            members.iter().filter(|t| t.data.counterparty_name.as_deref().is_some_and(is_payment_processor)).count();
+        println!(
+            "  mixed series: {} {:?}, {} bookings, {:?}, counts {}, key {key}, shown names {}, counterparty names {} (missing {no_name}), remittance merchants {}, IBANs {ibans} (missing {no_iban}), creditor IDs {creditors} (missing {no_creditor}), mandates {mandates} (missing {no_mandate}), ultimate parties {ultimates}, '//' in remittance {slashes}, processor names {processors}",
+            if s.is_group() { "group" } else { "fixed" },
+            s.detected.cadence,
+            members.len(),
+            s.section,
+            s.counts,
+            shown.len(),
+            names.len(),
+            merchants.len(),
+        );
+    }
+}
+
 fn mask(text: &str) -> String {
     const KEEP: [&str; 8] =
         ["Ihr Einkauf bei", "Ihre Bestellung bei", "Einkauf bei", "Bestellung bei", "PP.", ".PP", "Klarna", "PayPal"];
