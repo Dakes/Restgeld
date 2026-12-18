@@ -90,7 +90,8 @@ specs, tests, and README and CHANGELOG when users see it.
   takes it from `RESTGELD_FINTS_PRODUCT_ID` (the release workflow, from a repository secret) or
   from the git-ignored `data/fints/product-registration.txt`. It never goes into a tracked file,
   test, fixture, log, doc or commit message, and there is no way to enter one at run time. Tests
-  use invented numbers.
+  use invented numbers. A build with a number also carries a plain-text notice against extracting
+  it (`product_number/rules.rs`): keep it, and never look for the number in a binary.
 - The error log of a connect or fetch (`banking::error_log`) is built from kinds, counts and
   codes, never from a text of the bank or the library. For more detail while developing, build
   with `--features debug-log`: values are shaped (`restgeld_fints::debug`), and the feature is

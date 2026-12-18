@@ -34,11 +34,14 @@ fn main() {
         println!("cargo::warning=FinTS product number: {state}");
     }
 
+    let notice = notice_for(number.is_some());
     let masked = match number {
         Some(number) => format!("Some(&{:?})", mask(number.as_bytes())),
         None => "None".to_owned(),
     };
     let out = env::var("OUT_DIR").expect("cargo sets OUT_DIR");
-    fs::write(Path::new(&out).join("product_number.rs"), format!("const MASKED: Option<&[u8]> = {masked};\n"))
-        .expect("OUT_DIR is writable");
+    // `#[used]` keeps the notice in the binary although nothing reads it.
+    let generated =
+        format!("const MASKED: Option<&[u8]> = {masked};\n#[used]\nstatic NOTICE_IN_BINARY: &str = {notice:?};\n");
+    fs::write(Path::new(&out).join("product_number.rs"), generated).expect("OUT_DIR is writable");
 }

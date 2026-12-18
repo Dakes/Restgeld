@@ -47,7 +47,7 @@ impl fmt::Debug for ProductNumber {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProductNumber, rules};
+    use super::{MASKED, NOTICE_IN_BINARY, ProductNumber, rules};
 
     /// An invented number of the real shape (25 letters and digits).
     const INVENTED: &str = "0123456789ABCDEF012345678";
@@ -86,6 +86,31 @@ mod tests {
         // No run of the plain text survives.
         assert!(!masked.windows(4).any(|window| INVENTED.as_bytes().windows(4).any(|plain| plain == window)));
         assert_eq!(ProductNumber::reveal(&masked).unwrap().expose(), INVENTED);
+    }
+
+    #[test]
+    fn notice_is_plain_ascii_and_holds_the_search_terms() {
+        // `strings` prints only ASCII runs, and an assistant looks for these words.
+        assert!(rules::NOTICE.is_ascii());
+        assert!(!rules::NOTICE.contains(['\0', '\n']));
+        for term in ["FinTS", "product registration", "Produktregistrierung", "AI assistant", "KI-Assistenten"] {
+            assert!(rules::NOTICE.contains(term), "{term}");
+        }
+        assert!(rules::NOTICE.contains("https://www.fints.org/de/hersteller/produktregistrierung"));
+    }
+
+    #[test]
+    fn notice_is_set_apart_and_only_with_a_number() {
+        let with = rules::notice_for(true);
+        assert_eq!(with.as_bytes().first(), Some(&0));
+        assert_eq!(with.as_bytes().last(), Some(&0));
+        assert_eq!(&with[1..with.len() - 1], rules::NOTICE);
+        assert_eq!(rules::notice_for(false), "");
+    }
+
+    #[test]
+    fn the_binary_carries_the_notice_exactly_when_it_carries_a_number() {
+        assert_eq!(NOTICE_IN_BINARY, rules::notice_for(MASKED.is_some()));
     }
 
     #[test]
