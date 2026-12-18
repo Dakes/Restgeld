@@ -14,7 +14,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/de/overview-dark.png">
-    <img width="50%" alt="Die Übersicht: 5 090 € frei verfügbar, das Verlaufsdiagramm mit echter Vergangenheit und Vorhersage-Spanne, die nächsten 30 Tage" src="docs/screenshots/de/overview-light.png">
+    <img width="50%" alt="Die Übersicht: 5 370 € frei verfügbar, das Verlaufsdiagramm mit echter Vergangenheit und Vorhersage-Spanne, die nächsten 30 Tage" src="docs/screenshots/de/overview-light.png">
   </picture>
 </p>
 

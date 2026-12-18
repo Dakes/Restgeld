@@ -14,7 +14,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en/overview-dark.png">
-    <img width="50%" alt="The overview: €5 090 free to spend, the balance chart with the actual past and the forecast band, the next 30 days" src="docs/screenshots/en/overview-light.png">
+    <img width="50%" alt="The overview: €5 370 free to spend, the balance chart with the actual past and the forecast band, the next 30 days" src="docs/screenshots/en/overview-light.png">
   </picture>
 </p>
 
