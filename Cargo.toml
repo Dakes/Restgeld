@@ -10,13 +10,11 @@ rust-version = "1.100"
 # An application, not a library: nothing goes to crates.io.
 publish = false
 
-[workspace.metadata.crane]
-name = "restgeld"
-
 [workspace.dependencies]
 restgeld-core = { path = "crates/restgeld-core" }
 restgeld-camt = { path = "crates/restgeld-camt" }
 restgeld-store = { path = "crates/restgeld-store" }
+restgeld-fints = { path = "crates/restgeld-fints" }
 
 # GPUI from crates.io, pinned exactly; bump deliberately (design D2).
 gpui = "=0.3.0"

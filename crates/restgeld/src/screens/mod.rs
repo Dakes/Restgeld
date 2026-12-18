@@ -1,6 +1,7 @@
 //! One module per screen.
 
 pub mod accounts;
+pub mod banks;
 pub mod currency;
 pub mod gate;
 pub mod overview;

@@ -5,6 +5,40 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Bank connections over FinTS for banks in Germany: pick the bank from the list or search by
+  name or bank code (any part of either, small typos forgiven), log in, pick the accounts, then
+  "Fetch now" (or "Fetch all") fetches new bookings without any export. Approval in the banking
+  app, typed TAN, photoTAN/QR pictures and the chipTAN flicker code; several banks and several
+  logins per bank. The first fetch takes everything the bank
+  keeps, later ones overlap by two weeks; nothing is stored twice, also not together with export
+  files. Accounts the bank offers only as MT940 are filled from the bank only.
+- The PIN can be remembered in an encrypted database; otherwise every fetch asks for it. A PIN
+  the bank rejects is forgotten and never retried. Optional fetch at start; it never opens a
+  dialog by itself: an approval or accounts restgeld does not know yet wait behind a notice.
+  While a fetch or import runs, encryption cannot be changed.
+- restgeld talks only to the bank's server from the official bank directory, only over HTTPS
+  with Mozilla's root certificates compiled in, and only reads. Builds from source without a
+  FinTS registration say so and keep file import.
+- `--demo` has an invented "Musterbank" to try every step without a bank.
+- When connecting or fetching fails, "Copy error log" puts the steps and the bank's return codes
+  on the clipboard, to pass on with a bug report; the same log goes to the terminal. It holds no
+  names, account numbers, amounts, texts of the bank or login data.
+
+### Changed
+
+- Detection over long histories, as a first fetch brings them: a salary or other series whose
+  older bookings no longer fit (an earlier pay level, payday or a long gap) is found from its last
+  12 months.
+- Spending groups: a shop with purchases in half of the last six months is a habit now (before:
+  two thirds), outside supermarkets, drugstores and fuel with one and a half purchases per such
+  month on average (before: two). A group ends three of its periods (weeks or months) after its
+  last purchase (before: two).
+- Nix: the flake's package is the official release binary for x86_64 Linux, made to run on
+  NixOS, so nothing is compiled and bank sync works. The flake no longer builds restgeld from
+  source; its dev shell stays.
+
 ## [0.1.0] - 2026-12-13
 
 The first release.

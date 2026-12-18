@@ -24,10 +24,12 @@ mod upcoming;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_income;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 pub use cadence::{Anchor, Cadence};
@@ -209,7 +211,8 @@ pub fn detect(transactions: &[Transaction], options: &DetectOptions, data_date: 
                 Some(rule) => parts::user_series(&key, rule, &members, date)?,
                 None if key.part.is_some() => fixed_series(&key, &members, date)?,
                 None => fixed_series(&key, &members, date)
-                    .or_else(|| group::group_series(&key, &members, date, rhythm.and_then(|r| r.0)))?,
+                    .or_else(|| group::group_series(&key, &members, date, rhythm.and_then(|r| r.0)))
+                    .or_else(|| recent_series(&key, &members, date, rhythm.and_then(|r| r.0)))?,
             };
             if let Some((cadence, anchor)) = rhythm {
                 series.apply_rhythm(cadence, anchor, date);
@@ -258,6 +261,28 @@ fn resolve_merge(merges: &HashMap<SeriesKey, SeriesKey>, key: SeriesKey) -> Seri
         }
     }
     current
+}
+
+/// Months a counterparty's bookings are judged alone when its whole history is no series
+/// (recurrence-detection: Long histories).
+const RECENT_MONTHS: u32 = 12;
+
+/// The series of a counterparty's last [`RECENT_MONTHS`] months, when its whole history is none:
+/// an earlier pay level, payday or long gap must not hide what recurs now. Older bookings stay
+/// unassigned. `None` when the history is no longer than that, or the recent months are no
+/// series either. `members` sorted by date.
+fn recent_series(
+    key: &SeriesKey,
+    members: &[Member],
+    data_date: NaiveDate,
+    period: Option<Cadence>,
+) -> Option<DetectedSeries> {
+    let from = data_date.checked_sub_months(Months::new(RECENT_MONTHS))?;
+    let recent: Vec<Member> = members.iter().copied().filter(|m| m.date() > from).collect();
+    if recent.len() == members.len() || recent.is_empty() {
+        return None;
+    }
+    fixed_series(key, &recent, data_date).or_else(|| group::group_series(key, &recent, data_date, period))
 }
 
 /// Indices of members kept for the fixed fit and of outliers (design D5a): a member deviating

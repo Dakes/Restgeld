@@ -34,6 +34,8 @@ const ICONS: &[(&str, &str, f32)] = &[
     ("upload", r#"<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/>"#, 1.7),
     ("bank", r#"<path d="M3 10l9-6 9 6M5 10v9M19 10v9M9 10v9M15 10v9M3 21h18"/>"#, 1.7),
     ("search", r#"<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>"#, 1.8),
+    ("info", r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/>"#, 2.0),
+    ("phone", r#"<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>"#, 1.8),
 ];
 
 pub const FONTS: [&[u8]; 4] = [

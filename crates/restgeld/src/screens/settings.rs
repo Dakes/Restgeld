@@ -527,8 +527,49 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
         )
         .child(div().h(px(18.)))
         .child(security_section(app, cx))
+        .when(app.banking.registered(), |d| d.child(div().h(px(18.))).child(bank_section(app, cx)))
         .child(div().h(px(18.)))
         .child(forecast_section(app, cx))
+}
+
+/// The question before turning encryption off, naming the remembered PINs that go with it
+/// (bank-connection: Encryption turned off).
+pub fn decrypt_question(app: &RestgeldApp) -> String {
+    let pins = app.store.as_ref().and_then(|s| s.remembered_pins().ok()).unwrap_or(0);
+    match pins {
+        0 => t!("security.decrypt.confirm").to_string(),
+        1 => t!("security.decrypt.confirm_pin").to_string(),
+        n => t!("security.decrypt.confirm_pins", n = n).to_string(),
+    }
+}
+
+/// "Bank connection": fetch at start (bank-sync: Fetch at start). There is no field for a
+/// product registration number here or anywhere (bank-connection: Product registration number).
+/// Without a remembered PIN the setting is off as well (see `reload_banks`).
+fn bank_section(app: &RestgeldApp, cx: &mut Context<RestgeldApp>) -> impl IntoElement {
+    let t = app.theme;
+    let usable = app.banks.connections.iter().any(|c| c.connection.pin_remembered);
+    let hint =
+        if usable { t!("bank_settings.fetch_at_start.hint") } else { t!("bank_settings.fetch_at_start.needs_pin") };
+    let on = app.settings.fetch_at_start;
+    div().child(ui::section_title(&t, t!("bank_settings.title").to_string())).child(
+        ui::card(&t).px(px(22.)).py(px(6.)).child(
+            row(&t, t!("bank_settings.fetch_at_start").to_string().into(), hint.to_string().into()).border_t_0().child(
+                div().when(!usable, |d| d.opacity(0.45)).child(widgets::switch(
+                    &t,
+                    "fetch-at-start",
+                    on,
+                    handler(cx, move |this, _, cx| {
+                        if this.banks.connections.iter().any(|c| c.connection.pin_remembered) {
+                            this.settings.fetch_at_start = !this.settings.fetch_at_start;
+                            this.save_settings();
+                            cx.notify();
+                        }
+                    }),
+                )),
+            ),
+        ),
+    )
 }
 
 /// "Currency": the current one, and the list under it while open (currency: Currency in the
@@ -581,27 +622,32 @@ fn security_section(app: &RestgeldApp, cx: &mut Context<RestgeldApp>) -> impl In
     };
 
     let status = if encrypted { t!("security.status.encrypted") } else { t!("security.status.plain") };
+    // While a fetch or an import goes on, the buttons wait and a note says why.
+    let free = !app.database_in_use();
     let mut actions = div().flex().gap(px(8.));
     if app.security_form == SecurityForm::None {
         if encrypted {
             actions = actions
-                .child(ui::button(
+                .child(ui::button_enabled(
                     &t,
                     "sec-change",
                     t!("security.change").to_string(),
+                    free,
                     open(SecurityForm::ChangePassword),
                 ))
                 .child(ghost_button(
                     &t,
                     "sec-decrypt",
                     t!("security.decrypt").to_string(),
+                    free,
                     open(SecurityForm::ConfirmDecrypt),
                 ));
         } else {
-            actions = actions.child(ui::button(
+            actions = actions.child(ui::button_enabled(
                 &t,
                 "sec-encrypt",
                 t!("security.encrypt").to_string(),
+                free,
                 open(SecurityForm::Encrypt),
             ));
         }
@@ -624,11 +670,12 @@ fn security_section(app: &RestgeldApp, cx: &mut Context<RestgeldApp>) -> impl In
                     div()
                         .flex()
                         .gap(px(8.))
-                        .child(ui::button(&t, "sec-save", t!("security.save").to_string(), submit))
+                        .child(ui::button_enabled(&t, "sec-save", t!("security.save").to_string(), free, submit))
                         .child(ghost_button(
                             &t,
                             "sec-cancel",
                             t!("reset.cancel").to_string(),
+                            true,
                             open(SecurityForm::None),
                         )),
                 ),
@@ -640,22 +687,44 @@ fn security_section(app: &RestgeldApp, cx: &mut Context<RestgeldApp>) -> impl In
                 .gap(px(10.))
                 .pt(px(4.))
                 .pb(px(16.))
-                .child(div().text_color(t.ink2).child(t!("security.decrypt.confirm").to_string()))
+                .child(
+                    div()
+                        .id("sec-decrypt-question")
+                        .debug_selector(|| "sec-decrypt-question".into())
+                        .text_color(t.ink2)
+                        .child(decrypt_question(app)),
+                )
                 .child(div().min_h(px(18.)).text_size(px(13.5)).text_color(t.neg).children(app.form_error.clone()))
                 .child(
                     div()
                         .flex()
                         .gap(px(8.))
-                        .child(ui::button(&t, "sec-decrypt-confirm", t!("security.decrypt").to_string(), submit))
+                        .child(ui::button_enabled(
+                            &t,
+                            "sec-decrypt-confirm",
+                            t!("security.decrypt").to_string(),
+                            free,
+                            submit,
+                        ))
                         .child(ghost_button(
                             &t,
                             "sec-cancel",
                             t!("reset.cancel").to_string(),
+                            true,
                             open(SecurityForm::None),
                         )),
                 ),
         ),
     };
+    let busy = (!free).then(|| {
+        div()
+            .id("sec-busy")
+            .debug_selector(|| "sec-busy".into())
+            .pb(px(16.))
+            .text_size(px(13.5))
+            .text_color(t.ink2)
+            .child(t!("security.busy").to_string())
+    });
 
     div().child(ui::section_title(&t, t!("security.title").to_string())).child(
         ui::card(&t)
@@ -667,6 +736,7 @@ fn security_section(app: &RestgeldApp, cx: &mut Context<RestgeldApp>) -> impl In
                     .child(actions),
             )
             .children(form)
+            .children(busy)
             .children(app.security_notice.clone().map(|n| {
                 div().id("sec-notice").debug_selector(|| "sec-notice".into()).pb(px(16.)).text_color(t.pos).child(n)
             })),
@@ -677,10 +747,12 @@ fn ghost_button(
     t: &crate::theme::Theme,
     id: &'static str,
     label: String,
+    enabled: bool,
     on_click: ui::ClickHandler,
 ) -> impl IntoElement {
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .px(px(16.))
         .py(px(10.))
         .rounded(px(12.))
@@ -688,8 +760,7 @@ fn ghost_button(
         .text_color(t.ink)
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(14.))
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.85))
-        .on_click(move |e, w, cx| on_click(e, w, cx))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)).on_click(move |e, w, cx| on_click(e, w, cx)))
+        .when(!enabled, |d| d.opacity(0.45))
         .child(label)
 }

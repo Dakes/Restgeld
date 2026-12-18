@@ -14,27 +14,28 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en/overview-dark.png">
-    <img width="50%" alt="The overview: €5 090 free to spend, the balance chart with the actual past and the forecast band, the next 30 days" src="docs/screenshots/en/overview-light.png">
+    <img width="50%" alt="The overview: €5 370 free to spend, the balance chart with the actual past and the forecast band, the next 30 days" src="docs/screenshots/en/overview-light.png">
   </picture>
 </p>
 
-restgeld reads the statement exports of your bank account, finds what recurs (salary, rent,
-subscriptions, the weekly shop), adds what you know is coming, and forecasts your balance for the
-next 12 months. The big number answers one question: how much is free to spend while you stay
-above your own safety buffer, even in the cautious case.
+restgeld fetches the bookings of your bank account over FinTS (or reads its statement exports),
+finds what recurs (salary, rent, subscriptions, the weekly shop), adds what you know is coming,
+and forecasts your balance for the next 12 months. The big number answers one question: how much
+is free to spend while you stay above your own safety buffer, even in the cautious case.
 
 - **Fast.** Native Rust, drawn on the GPU. Every click answers at once, and the whole analysis of
   10,000 bookings reruns in about 25 ms.
 - **Private.** Everything stays on your computer, optionally encrypted with a password. No
-  server, no account, no telemetry.
+  server, no account, no telemetry; the only connection restgeld opens goes to your bank.
 - **Honest about uncertainty.** You see the expected balance and a band from cautious to good.
   "Free to spend" always uses the cautious line.
 - **Yours to correct.** Detection makes suggestions; you confirm, reject, edit or merge them, and
   restgeld remembers your decisions.
 
 > [!NOTE]
-> So far restgeld has only been tested with exports from GLS Bank. It reads the standard CAMT.052
-> and CAMT.053 formats, so exports from other banks should work too; see [Banks](#banks).
+> So far restgeld has only been tested with GLS Bank, by bank sync and by export files. Bank sync
+> speaks FinTS and export files are CAMT.052 or CAMT.053, all standards, so other German banks
+> should work too; see [Banks](#banks).
 
 ## A quick tour
 
@@ -91,21 +92,25 @@ recurring that restgeld missed, such as a phone bill that is different every mon
 bookings and choose **Make recurring**: restgeld detects the rhythm, lets you pick the average,
 latest or highest amount, and takes future bookings of that payee into the series as they arrive.
 
-### Accounts: import in seconds
+### Accounts: connected to your bank
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en/accounts-dark.png">
-    <img width="50%" alt="Accounts: a checking account and a credit card settled from it, and the drop zone for bank exports" src="docs/screenshots/en/accounts-light.png">
+    <img width="50%" alt="Accounts: a checking account and a credit card settled from it, the drop zone for bank exports, and the Musterbank connection with Fetch now, its accounts and approval method" src="docs/screenshots/en/accounts-light.png">
   </picture>
 </p>
 
-Drop the CAMT.052 or CAMT.053 export from your online banking (a ZIP or several XML files) onto
-the window. Overlapping exports are deduplicated. Transfers between your own accounts and the
-monthly credit card settlement are recognised, so nothing counts twice.
+Connect your bank once: pick it from the list (search by name or bank code), log in with your
+online banking name and PIN, approve in your banking app or with a TAN, and choose the accounts.
+From then on **Fetch now** brings the new bookings; the first fetch takes everything the bank
+keeps, from three months to a few years depending on the bank. With a password-encrypted database
+restgeld can remember the PIN and fetch at start.
 
-**Coming soon:** automatic sync with your bank via FinTS, so new bookings arrive without exporting
-files.
+You can still drop the CAMT.052 or CAMT.053 export from your online banking (a ZIP or several XML
+files) onto the window, for example for older years. Overlapping exports and fetches are
+deduplicated. Transfers between your own accounts and the monthly credit card settlement are
+recognised, so nothing counts twice.
 
 ### Six themes, German and English
 
@@ -137,7 +142,14 @@ choose: **encrypt it with a password** (recommended; SQLCipher, AES-256) or keep
 You can change this later under Settings → Security.
 
 A forgotten password cannot be recovered. The unlock screen then offers to delete everything and
-start over; you import your bank exports again.
+start over; you fetch or import your bookings again.
+
+Bank sync talks only to your bank's FinTS server, whose address comes from the official bank
+directory built into restgeld, only over HTTPS with Mozilla's root certificates built in, and only
+while you connect or fetch. It only reads: restgeld cannot send a payment order. Your PIN is asked for at
+each fetch, or, if you choose, remembered inside the encrypted database. If something fails,
+**Copy error log** gives you the steps and the bank's return codes for a bug report, without
+names, account numbers, amounts or login data.
 
 Use `--data-dir <path>` or `RESTGELD_DATA_DIR` to keep data elsewhere. Settings then live in the
 same folder, so a test folder never touches your real setup.
@@ -160,7 +172,9 @@ version is new and less tested than the one for Linux.
 
 ### Nix / NixOS
 
-The repository is a Nix flake. Try restgeld without installing it:
+The repository is a Nix flake. Its package is the official release for x86_64 Linux, the same
+binary as the AppImage, made to run on NixOS; nothing is compiled. Try restgeld without
+installing it:
 
 ```sh
 nix run github:Dakes/Restgeld
@@ -178,8 +192,8 @@ environment.systemPackages = [ inputs.restgeld.packages.${pkgs.stdenv.hostPlatfo
 ```
 
 With Home Manager the same package goes into `home.packages`; without a system flake,
-`nix profile install github:Dakes/Restgeld` installs it for your user. There is no binary cache,
-so Nix compiles restgeld on your machine the first time, which takes several minutes.
+`nix profile install github:Dakes/Restgeld` installs it for your user. A new release arrives with
+`nix flake update` in your system flake, or with `nix profile upgrade --all`.
 
 ### Try it with made-up data
 
@@ -188,22 +202,45 @@ restgeld --demo
 ```
 
 starts with an invented household (14 months of bookings on two accounts, three planned entries)
-in a temporary folder. Your own data stays untouched. All screenshots above show this demo.
+and an invented bank, "Musterbank eG", to try connecting, every kind of approval and fetching, in
+a temporary folder. Your own data stays untouched. All screenshots above show this demo.
 
 ## Banks
 
-restgeld reads the ISO 20022 statement formats CAMT.052 and CAMT.053 that German online banking
-offers as an export. So far it has only been tested with exports from GLS Bank. CAMT is a
-standard, so exports from other banks should work as well; if yours does not, please open an
-issue (describe the problem, never attach a real statement).
+**Bank sync** works with banks in Germany that offer FinTS with PIN and TAN, which most banks and
+savings banks do. You need your online banking login name, your PIN and the approval you use
+anyway (the banking app or a TAN). Each bank has to accept restgeld's FinTS registration first,
+and banks take new registrations over at different times: until then a bank answers that it does
+not know restgeld yet. Export files work meanwhile.
+
+restgeld fetches an account as CAMT when the bank offers it, otherwise as MT940. An account
+fetched as MT940 takes no export files, and an account that holds export files is not fetched as
+MT940: both formats describe the same booking differently, so it would be stored twice. CAMT
+accounts take both.
+
+What has been tested so far:
+
+| | With a real bank | Without a bank (simulated bank, test data) |
+|---|---|---|
+| Login and fetch as CAMT | GLS Bank | yes |
+| Fetch as MT940 | no (GLS offers CAMT) | yes |
+| Approval in the banking app | GLS Bank | yes |
+| Typed TAN | no | yes |
+| photoTAN or QR picture | no | yes |
+| chipTAN flicker code | no | yes |
+
+Everything else, above all every other bank, is untested. If your bank does not work, please open
+an issue and attach the copied error log; it holds no personal data.
+
+**Export files:** restgeld reads the ISO 20022 statement formats CAMT.052 and CAMT.053 that German
+online banking offers as an export. So far they have only been tested with exports from GLS Bank.
+CAMT is a standard, so exports from other banks should work as well; if yours does not, please
+open an issue (describe the problem, never attach a real statement).
 
 restgeld works in any currency: you pick yours on first start and can change it in the settings.
 Amounts are shown with its symbol and decimals and never converted; a file in another currency is
 not imported. Thousands are grouped by a space (`€1 234.50`), so when you type an amount, "." and
 "," both mark the decimals in either language: `1234,50` and `1234.50` are the same.
-
-Automatic sync via FinTS (the German online banking protocol) is planned and coming soon: restgeld
-will then fetch new bookings from your bank by itself, and exporting files becomes optional.
 
 ## Build from source
 
@@ -229,8 +266,14 @@ On Windows you need rustup, the Visual Studio Build Tools ("Desktop development 
 [Strawberry Perl](https://strawberryperl.com) for the bundled OpenSSL (the Perl that comes with
 Git does not work); then `cargo run --release -p restgeld` in PowerShell.
 
+A build from source has no FinTS product registration, which only the official releases carry: it
+says so on the Accounts screen and cannot fetch from banks, while export files work as usual. With
+a registration of your own from the Deutsche Kreditwirtschaft, set it at compile time:
+`RESTGELD_FINTS_PRODUCT_ID=<your number> cargo build --release -p restgeld`.
+
 The workspace: `crates/restgeld-core` (domain logic, no IO), `crates/restgeld-camt` (statement
-files), `crates/restgeld-store` (SQLite), `crates/restgeld` (the app). Planning happens with
+files), `crates/restgeld-fints` (bank sync), `crates/restgeld-store` (SQLite), `crates/restgeld`
+(the app). Planning happens with
 [OpenSpec](https://github.com/Fission-AI/OpenSpec) in `openspec/`. Changes are listed in
 [CHANGELOG.md](CHANGELOG.md).
 

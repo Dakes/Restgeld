@@ -1,6 +1,6 @@
 //! The root view: gate (setup / unlock), rail, screens and title bar.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use chrono::NaiveDate;
 use gpui::{
@@ -14,6 +14,7 @@ use rust_i18n::t;
 use crate::{
     analysis::{Analysis, AnalysisInput, ForecastPrefs},
     assets::FONT_FAMILY,
+    banking::{BankService, BankUi, Fints},
     i18n::Language,
     import::{ImportSession, Ledger},
     screens,
@@ -104,6 +105,8 @@ pub struct AppEnv {
     pub today: Option<NaiveDate>,
     /// Where an unusable settings file was moved at startup (see `SettingsFile::load_checked`).
     pub settings_set_aside: Option<PathBuf>,
+    /// The banks: `FinTS`, or a scripted bank in the tests and the demo.
+    pub banking: Arc<dyn BankService>,
 }
 
 impl AppEnv {
@@ -111,7 +114,16 @@ impl AppEnv {
     pub fn load(data_dir: PathBuf, settings_file: SettingsFile, settings: Settings) -> Result<Self, StoreError> {
         let db_state = Store::probe(&data_dir)?;
         let store = if db_state == DbState::Plain { Some(Store::open(&data_dir, None)?) } else { None };
-        Ok(Self { data_dir, store, db_state, settings_file, settings, today: None, settings_set_aside: None })
+        Ok(Self {
+            data_dir,
+            store,
+            db_state,
+            settings_file,
+            settings,
+            today: None,
+            settings_set_aside: None,
+            banking: Arc::new(Fints),
+        })
     }
 }
 
@@ -169,6 +181,8 @@ pub struct RestgeldApp {
     pub(crate) overview: screens::overview::OverviewState,
     pub(crate) review: screens::review::ReviewState,
     pub(crate) planned: screens::planned::PlannedState,
+    pub(crate) banking: Arc<dyn BankService>,
+    pub(crate) banks: BankUi,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -186,6 +200,12 @@ pub(crate) enum FocusTarget {
     Root,
     FirstPassword,
     CurrencySearch,
+    ConnectSearch,
+    ConnectLogin,
+    ConnectPin,
+    PinPrompt,
+    /// The TAN field of the approval shown.
+    Tan,
 }
 
 impl RestgeldApp {
@@ -272,9 +292,15 @@ impl RestgeldApp {
             overview: screens::overview::OverviewState::default(),
             review: screens::review::ReviewState::default(),
             planned: screens::planned::PlannedState::default(),
+            banking: env.banking,
+            banks: BankUi::default(),
             _subscriptions: subscriptions,
         };
         app.after_data_change();
+        app.reload_banks();
+        if app.gate == Gate::Ready {
+            app.fetch_at_start(cx);
+        }
         app
     }
 
@@ -319,6 +345,14 @@ impl RestgeldApp {
     /// The day the forecast treats as today.
     pub fn today(&self) -> NaiveDate {
         self.fixed_today.unwrap_or_else(|| chrono::Local::now().date_naive())
+    }
+
+    /// The local time on [`Self::today`] (`YYYY-MM-DDTHH:MM:SS`), for what a fetch notes: the
+    /// next fetch period counts from its date, as the current one does from today.
+    pub fn now(&self) -> String {
+        let now = chrono::Local::now();
+        let day = self.fixed_today.unwrap_or_else(|| now.date_naive());
+        format!("{day}T{}", now.format("%H:%M:%S"))
     }
 
     /// The app's currency (currency: Currency setting).
@@ -488,7 +522,7 @@ impl RestgeldApp {
         self.analysis.review_count()
     }
 
-    fn save_settings(&mut self) {
+    pub(crate) fn save_settings(&mut self) {
         if let Err(e) = self.settings_file.save(&self.settings) {
             log::error!("cannot save settings to {}: {e}", self.settings_file.path().display());
             self.error_notice =
@@ -591,6 +625,8 @@ impl RestgeldApp {
                         this.gate = Gate::Ready;
                         this.tab = Tab::Overview;
                         this.focus_request = Some(FocusTarget::Root);
+                        // After unlocking, never before (bank-sync: Fetch at start).
+                        this.fetch_at_start(cx);
                     }
                     Err(StoreError::WrongPassphrase) => {
                         this.gate = Gate::Locked { wrong_password: true, confirm_reset: false };
@@ -647,6 +683,7 @@ impl RestgeldApp {
     /// Forgotten password: delete database and settings, start over (app-shell: reset).
     pub fn reset_everything(&mut self, cx: &mut Context<Self>) {
         self.store = None;
+        self.banks = BankUi::default();
         if let Err(e) = Store::reset(&self.data_dir, self.settings_file.path()) {
             log::error!("reset failed: {e}");
             self.form_error = Some(crate::errors::store_error(&StoreError::Io(e)).into());
@@ -703,9 +740,24 @@ impl RestgeldApp {
         cx.notify();
     }
 
+    /// A fetch runs or waits, an import runs, or a bank dialog is open: each goes on with the open
+    /// database, which a change of the encryption takes away for a while.
+    pub fn database_in_use(&self) -> bool {
+        self.banks.run.is_some()
+            || !self.banks.queue.is_empty()
+            || self.banks.pin_prompt.is_some()
+            || self.banks.connect.is_some()
+            || self.import.running
+    }
+
     /// Changes the password or turns encryption on or off on the background executor: key
-    /// derivation and the copy of the whole database would freeze the window.
+    /// derivation and the copy of the whole database would freeze the window. Refused while the
+    /// database is in use; the form says why.
     pub fn submit_security_form(&mut self, cx: &mut Context<Self>) {
+        if self.database_in_use() {
+            cx.notify();
+            return;
+        }
         let form = self.security_form;
         let pw = match form {
             SecurityForm::None => return,
@@ -738,6 +790,8 @@ impl RestgeldApp {
             let _ = this.update(cx, |this, cx| {
                 this.store = Some(store);
                 this.gate = Gate::Ready;
+                // Turning encryption off took the remembered PINs with it.
+                this.reload_banks();
                 match result {
                     Ok(()) => {
                         let notice = match form {
@@ -769,6 +823,11 @@ impl RestgeldApp {
 
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
+        // The bank dialogs, topmost first; a text field without selection lets Escape through.
+        if k.key == "escape" && self.close_bank_dialog(cx) {
+            cx.stop_propagation();
+            return;
+        }
         // "Make recurring" has no text field to hold the focus, so Escape arrives here.
         if self.tx_recurring.is_some() && k.key == "escape" {
             self.close_recurring(cx);
@@ -895,6 +954,26 @@ impl RestgeldApp {
         Some(self.notice_card(text.to_string(), "error-notice-ok", Box::new(dismiss)))
     }
 
+    /// Escape on a bank dialog: the PIN question, the approval of a fetch, the connect dialog.
+    fn close_bank_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.banks.pin_prompt.is_some() {
+            self.cancel_pin(cx);
+            return true;
+        }
+        if let Some(run) = &self.banks.run
+            && run.show_dialog
+        {
+            let id = run.connection;
+            self.cancel_fetch(id, cx);
+            return true;
+        }
+        if self.banks.connect.is_some() {
+            self.close_connect(cx);
+            return true;
+        }
+        false
+    }
+
     fn notice_card(&self, text: String, ok: &'static str, dismiss: ui::ClickHandler) -> Div {
         let t = self.theme;
         ui::card(&t)
@@ -940,13 +1019,24 @@ impl Render for RestgeldApp {
                 let f = self.currency_search.read(cx).focus_handle_ref().clone();
                 window.focus(&f, cx);
             }
+            Some(target) => {
+                if let Some(input) = screens::banks::focus_input(self, target) {
+                    let f = input.read(cx).focus_handle_ref().clone();
+                    window.focus(&f, cx);
+                }
+            }
             None => {}
         }
         // "Transactions" fills the window height with its own scrolling list; other screens scroll.
         let fills_height =
             self.gate == Gate::Ready && self.tab == Tab::Transactions && !self.ledger.accounts.is_empty();
         let notice: Vec<Div> = if self.gate == Gate::Ready {
-            self.settings_notice(cx).into_iter().chain(self.error_notice(cx)).collect()
+            self.settings_notice(cx)
+                .into_iter()
+                .chain(self.error_notice(cx))
+                .chain(screens::banks::approval_notice(self, cx))
+                .chain(screens::banks::new_accounts_notices(self, cx))
+                .collect()
         } else {
             vec![]
         };
@@ -1003,5 +1093,6 @@ impl Render for RestgeldApp {
                 ),
             )
             .children(screens::accounts::new_account_dialog(self, cx))
+            .children(screens::banks::dialogs(self, window, cx))
     }
 }

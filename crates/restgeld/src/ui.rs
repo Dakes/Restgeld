@@ -91,6 +91,17 @@ pub fn segmented(t: &Theme, id: impl Into<ElementId>, selected: usize, segments:
 /// Primary button.
 /// The id doubles as the test selector (`debug_bounds(id)`).
 pub fn button(t: &Theme, id: &'static str, label: impl Into<SharedString>, on_click: ClickHandler) -> Stateful<Div> {
+    button_enabled(t, id, label, true, on_click)
+}
+
+/// [`button`], dimmed and without effect while not `enabled`.
+pub fn button_enabled(
+    t: &Theme,
+    id: &'static str,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    on_click: ClickHandler,
+) -> Stateful<Div> {
     div()
         .debug_selector(move || id.to_owned())
         .id(id)
@@ -101,10 +112,13 @@ pub fn button(t: &Theme, id: &'static str, label: impl Into<SharedString>, on_cl
         .text_color(t.card)
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(14.))
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.92))
-        .active(|s| s.opacity(0.85))
-        .on_click(move |e, w, cx| on_click(e, w, cx))
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.opacity(0.92))
+                .active(|s| s.opacity(0.85))
+                .on_click(move |e, w, cx| on_click(e, w, cx))
+        })
+        .when(!enabled, |d| d.opacity(0.45))
         .child(label.into())
 }
 
@@ -286,13 +300,27 @@ pub struct TooltipText(pub SharedString);
 
 impl gpui::Render for TooltipText {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .bg(gpui::black().opacity(0.85))
-            .text_color(gpui::white())
-            .text_size(px(12.))
-            .child(self.0.clone())
+        tooltip_box().child(self.0.clone())
     }
+}
+
+/// A tooltip with a sentence or two, wrapped at a fixed width. GPUI lays tooltips out without a
+/// width, so a long line would not fit beside the mouse and would move to the window's left edge.
+#[derive(Debug)]
+pub struct TooltipNote(pub SharedString);
+
+impl gpui::Render for TooltipNote {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        tooltip_box().debug_selector(|| "tooltip-note".into()).w(px(320.)).child(self.0.clone())
+    }
+}
+
+fn tooltip_box() -> Div {
+    div()
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .bg(gpui::black().opacity(0.85))
+        .text_color(gpui::white())
+        .text_size(px(12.))
 }

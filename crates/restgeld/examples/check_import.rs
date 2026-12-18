@@ -2,12 +2,30 @@
 //! database and prints ONLY counts. Safe for private data: no names, amounts, dates or texts.
 //!
 //! `cargo run -p restgeld --example check_import -- <xml-or-zip>...`
+//!
+//! Without files (or with `--db [<data-dir>]`) it reads an existing database instead, by default
+//! the app's own, filled by files and by fetches, and compares the bookings of both sources. It
+//! opens the database read-only and never migrates it; a database of another schema version is
+//! refused.
 
-use restgeld_core::AccountKind;
-use restgeld_store::{ImportBatch, NewAccount, Store};
+use std::{collections::HashMap, path::Path};
+
+use restgeld_core::{AccountKind, Transaction, TransactionData, detect::Party};
+use restgeld_store::{ImportBatch, NewAccount, Passphrase, Store};
 
 fn main() {
     let paths: Vec<String> = std::env::args().skip(1).collect();
+    match paths.as_slice() {
+        [flag, dir] if flag == "--db" => return check_database(Path::new(dir)),
+        // No files: the app's own database, where the app looks for it (read-only).
+        [] => return check_database(&default_data_dir()),
+        [flag] if flag == "--db" => return check_database(&default_data_dir()),
+        _ if paths.iter().any(|p| p.starts_with("--")) => {
+            eprintln!("usage: check_import [--db [<data-dir>]]   or   check_import <xml-or-zip>...");
+            std::process::exit(2);
+        }
+        _ => {}
+    }
     let mut store = Store::open_in_memory().expect("in-memory store");
     for round in 1..=2 {
         let inputs = restgeld_camt::read_paths(&paths);
@@ -93,6 +111,156 @@ fn main() {
     analysis_counts(&store, &accounts);
 }
 
+/// The fields a booking can carry, by name.
+type Field = (&'static str, fn(&TransactionData) -> Option<String>);
+
+const FIELDS: [Field; 12] = [
+    ("counterparty name", |d| d.counterparty_name.clone()),
+    ("counterparty IBAN", |d| d.counterparty_iban.clone()),
+    ("ultimate party", |d| d.ultimate_counterparty.clone()),
+    ("creditor id", |d| d.creditor_id.clone()),
+    ("mandate", |d| d.mandate_ref.clone()),
+    ("end-to-end id", |d| d.end_to_end_id.clone()),
+    ("bank reference", |d| d.bank_ref.clone()),
+    ("remittance", |d| d.remittance.clone()),
+    ("entry info", |d| d.entry_info.clone()),
+    ("bank transaction code", |d| d.bank_tx_code.clone()),
+    ("purpose code", |d| d.purpose_code.clone()),
+    ("value date", |d| d.value_date.map(|d| d.to_string())),
+];
+
+/// `--db`: the bookings of an existing database by source (export files or bank fetch), which
+/// fields each source fills, and how the bookings of both sources on the same day with the same
+/// amount differ. Then the same analysis as for files. Counts only.
+fn fail(message: &str) -> ! {
+    eprintln!("check_import: {message}");
+    std::process::exit(1)
+}
+
+/// The data directory the app uses: `RESTGELD_DATA_DIR`, else the platform's.
+fn default_data_dir() -> std::path::PathBuf {
+    use restgeld_store::paths::{DATA_DIR_ENV, resolve_data_dir};
+    resolve_data_dir(None, std::env::var_os(DATA_DIR_ENV)).expect("a home directory for the default data directory")
+}
+
+fn check_database(dir: &Path) {
+    println!("database: {}", dir.display());
+    // Read-only and not migrated: the app's own database can be checked in place.
+    let key = match Store::probe(dir) {
+        Ok(restgeld_store::DbState::Encrypted) => Some(Passphrase::new(
+            rpassword::prompt_password("database passphrase (not shown): ").expect("a passphrase"),
+        )),
+        Ok(restgeld_store::DbState::Plain) => None,
+        Ok(restgeld_store::DbState::NoDatabase) => fail(&format!("no restgeld database in {}", dir.display())),
+        Err(e) => fail(&e.to_string()),
+    };
+    let store = Store::open_read_only(dir, key).unwrap_or_else(|e| fail(&e.to_string()));
+    let accounts = store.accounts().unwrap();
+    let fetched = store.fetched_transactions().unwrap();
+    for (n, account) in accounts.iter().enumerate() {
+        let txs = store.transactions(Some(account.id)).unwrap();
+        let (bank, files): (Vec<&Transaction>, Vec<&Transaction>) = txs.iter().partition(|t| fetched.contains(&t.id));
+        let card = account.kind == AccountKind::CreditCard;
+        println!(
+            "account {} ({:?}): {} bookings, {} from files, {} from the bank",
+            n + 1,
+            account.kind,
+            txs.len(),
+            files.len(),
+            bank.len()
+        );
+        // Detection judges a series as of the newest booking of its account.
+        let today = chrono::Local::now().date_naive();
+        if let Some(newest) = txs.iter().map(|t| t.data.booking_date).max() {
+            println!(
+                "  newest booking: {:+} days from today; {} bookings dated after today",
+                (newest - today).num_days(),
+                txs.iter().filter(|t| t.data.booking_date > today).count()
+            );
+        }
+        println!("  fields filled, files | bank:");
+        for (name, get) in FIELDS {
+            let share =
+                |set: &[&Transaction]| set.iter().filter(|t| get(&t.data).is_some()).count() * 100 / set.len().max(1);
+            println!("    {name:<22} {:>3} % | {:>3} %", share(&files), share(&bank));
+        }
+        let kinds = |set: &[&Transaction]| {
+            let mut counts = [0usize; 4];
+            for t in set.iter().filter(|t| t.data.amount.cents() > 0) {
+                counts[match restgeld_core::detect::key_for(t, card).map(|k| k.party) {
+                    Some(Party::Mandate { .. }) => 0,
+                    Some(Party::Iban { .. }) => 1,
+                    Some(Party::Name(_)) => 2,
+                    None => 3,
+                }] += 1;
+            }
+            counts
+        };
+        let (f, b) = (kinds(&files), kinds(&bank));
+        println!(
+            "  credits keyed by mandate {} | {}, IBAN {} | {}, name {} | {}, nothing {} | {}",
+            f[0], b[0], f[1], b[1], f[2], b[2], f[3], b[3]
+        );
+        compare_sources(&files, &bank, card);
+    }
+    analysis_counts(&store, &accounts);
+}
+
+/// The bank's bookings inside the period the files cover, and how those with a file booking of
+/// the same day and amount differ from it: such pairs are one booking stored twice.
+fn compare_sources(files: &[&Transaction], bank: &[&Transaction], card: bool) {
+    let (Some(first), Some(last)) =
+        (files.iter().map(|t| t.data.booking_date).min(), files.iter().map(|t| t.data.booking_date).max())
+    else {
+        return;
+    };
+    let inside: Vec<&&Transaction> = bank.iter().filter(|t| (first..=last).contains(&t.data.booking_date)).collect();
+    let mut by_day: HashMap<(chrono::NaiveDate, i64), Vec<&Transaction>> = HashMap::new();
+    for t in files {
+        by_day.entry((t.data.booking_date, t.data.amount.cents())).or_default().push(t);
+    }
+    let pairs: Vec<(&Transaction, &Transaction)> = inside
+        .iter()
+        .filter_map(|b| by_day.get_mut(&(b.data.booking_date, b.data.amount.cents()))?.pop().map(|f| (f, **b)))
+        .collect();
+    println!(
+        "  bank bookings inside the files' period: {}, of them {} with a file booking of the same day and amount",
+        inside.len(),
+        pairs.len()
+    );
+    if pairs.is_empty() {
+        return;
+    }
+    let credits = pairs.iter().filter(|(f, _)| f.data.amount.cents() > 0).count();
+    let other_key = pairs
+        .iter()
+        .filter(|(f, b)| restgeld_core::detect::key_for(f, card) != restgeld_core::detect::key_for(b, card))
+        .count();
+    println!("  those pairs: {credits} credits; {other_key} with another series key");
+    println!("  fields that differ in those pairs (raw / still after spaces and case; one holds the other):");
+    let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    for (name, get) in FIELDS {
+        let (mut raw, mut normalised, mut contained) = (0, 0, 0);
+        for (f, b) in &pairs {
+            let (x, y) = (get(&f.data), get(&b.data));
+            if x == y {
+                continue;
+            }
+            raw += 1;
+            let (x, y) = (plain(x.as_deref().unwrap_or("")), plain(y.as_deref().unwrap_or("")));
+            if x != y {
+                normalised += 1;
+                if !x.is_empty() && !y.is_empty() && (x.contains(&y) || y.contains(&x)) {
+                    contained += 1;
+                }
+            }
+        }
+        if raw > 0 {
+            println!("    {name:<22} {raw:>4} / {normalised:>4}; {contained:>4}");
+        }
+    }
+}
+
 /// Detection and forecast over the imported data: counts, confidences and timings only.
 fn analysis_counts(store: &Store, accounts: &[restgeld_core::Account]) {
     use restgeld::analysis::{Analysis, AnalysisInput, ForecastPrefs, Section};
@@ -170,6 +338,7 @@ fn analysis_counts(store: &Store, accounts: &[restgeld_core::Account]) {
             same.len().saturating_sub(s.detected.members.len()),
         );
     }
+    mixed_series(&a, &txs);
     // Every counting series' monthly amount as % of the average monthly debits of the last
     // 6 months (no names or euros), to spot a series that inflates the forecast.
     let six_months_debits: i64 = txs
@@ -268,12 +437,167 @@ fn analysis_counts(store: &Store, accounts: &[restgeld_core::Account]) {
             "expected total change over the next 6 months as % of past-6-month debits: {:+.0} %",
             pct(after_6m - first, past_debits)
         );
-        credit_shapes(&txs, &ledger.accounts, past_credits);
+        let largest = credit_shapes(&txs, &ledger.accounts, past_credits);
+        detection_of(&a, &input, &largest);
+    }
+}
+
+/// What detection made of the largest credit source (usually the salary): the series that hold
+/// its bookings, their state and the user's decision on them, and how many hold none. No amounts
+/// or names.
+fn detection_of(
+    a: &restgeld::analysis::Analysis,
+    input: &restgeld::analysis::AnalysisInput,
+    source: &[restgeld_core::TransactionId],
+) {
+    use std::collections::HashSet;
+    let ids: HashSet<_> = source.iter().copied().collect();
+    let excluded = ids.iter().filter(|id| input.overrides.excluded.contains(id)).count();
+    println!(
+        "largest credit source in detection: {} bookings, {excluded} excluded by the user, {} planned entries in the database",
+        ids.len(),
+        input.planned.len()
+    );
+    let mut placed = HashSet::new();
+    for s in &a.series {
+        let d = &s.detected;
+        let members = d.members.iter().filter(|id| ids.contains(id)).count();
+        let outliers = d.outliers.iter().filter(|id| ids.contains(id)).count();
+        if members + outliers == 0 {
+            continue;
+        }
+        placed.extend(d.members.iter().chain(&d.outliers).filter(|id| ids.contains(id)).copied());
+        println!(
+            "  series: {} {:?}, {} members ({members} of the source), {outliers} outliers of the source, part {}, \
+             confidence {}, certain {}, ended {}, section {:?}, counts {}, decision {:?}, manual {}",
+            if s.is_group() { "group" } else { "fixed" },
+            d.cadence,
+            d.members.len(),
+            d.key.part.is_some(),
+            d.confidence,
+            d.certain,
+            d.ended,
+            s.section,
+            s.counts,
+            s.decision.decision,
+            s.manual,
+        );
+    }
+    println!("  bookings of the source in no series: {}", ids.len() - placed.len());
+
+    // Detection on the source's bookings alone, over its whole history and over the last months
+    // only, to tell a cause in the bookings from one in the rest of the data.
+    let own: Vec<restgeld_core::Transaction> =
+        input.transactions.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
+    let Some(account) = own.first().map(|t| t.account_id) else { return };
+    let Some(data_date) =
+        input.transactions.iter().filter(|t| t.account_id == account).map(|t| t.data.booking_date).max()
+    else {
+        return;
+    };
+    for months in [None, Some(18), Some(12), Some(6)] {
+        let from = months.and_then(|m| data_date.checked_sub_months(chrono::Months::new(m)));
+        let window: Vec<_> =
+            own.iter().filter(|t| from.is_none_or(|from| t.data.booking_date >= from)).cloned().collect();
+        let found = restgeld_core::detect::detect(&window, &restgeld_core::detect::DetectOptions::default(), data_date);
+        let label = months.map_or_else(|| "all months".to_owned(), |m| format!("last {m} months"));
+        let described: Vec<String> = found
+            .iter()
+            .map(|d| {
+                format!(
+                    "{} {:?} {} members {} outliers, part {}, confidence {}, ended {}",
+                    if matches!(d.kind, restgeld_core::detect::SeriesKind::Group { .. }) { "group" } else { "fixed" },
+                    d.cadence,
+                    d.members.len(),
+                    d.outliers.len(),
+                    d.key.part.is_some(),
+                    d.confidence,
+                    d.ended
+                )
+            })
+            .collect();
+        let described = if described.is_empty() { "no series".to_owned() } else { described.join("; ") };
+        println!("  alone, {label} ({} bookings): {described}", window.len());
     }
 }
 
 /// Masks a text: letters become `a`/`A`, digits `9`; spaces and punctuation stay. A few known
 /// payment-processor phrases stay readable, so their position in the text shows.
+/// Series whose bookings name two or more counterparties: what their key is made of and which
+/// fields the bookings share, to find an IBAN, creditor or name that bundles different shops
+/// (a card clearing account). Counts and kinds only, no names, IBANs or texts.
+fn mixed_series(a: &restgeld::analysis::Analysis, txs: &[Transaction]) {
+    use std::collections::HashSet;
+
+    use restgeld_core::detect::{is_payment_processor, normalise_name, remittance_merchant};
+
+    fn distinct<'t>(
+        members: &[&'t Transaction],
+        field: impl Fn(&'t TransactionData) -> Option<&'t str>,
+    ) -> (usize, usize) {
+        let values: Vec<&str> =
+            members.iter().filter_map(|t| field(&t.data)).map(str::trim).filter(|s| !s.is_empty()).collect();
+        let missing = members.len() - values.len();
+        (values.into_iter().collect::<HashSet<_>>().len(), missing)
+    }
+
+    for s in &a.series {
+        let members: Vec<&Transaction> =
+            s.detected.members.iter().filter_map(|id| txs.iter().find(|t| t.id == *id)).collect();
+        let names: HashSet<String> =
+            members.iter().filter_map(|t| t.data.counterparty_name.as_deref()).map(normalise_name).collect();
+        // The name the app shows: the ultimate party, else the counterparty, else the merchant
+        // of the remittance text.
+        let shown: HashSet<String> = members
+            .iter()
+            .filter_map(|t| {
+                [t.data.ultimate_counterparty.as_deref(), t.data.counterparty_name.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .chain(t.data.remittance.as_deref().map(remittance_merchant))
+                    .map(normalise_name)
+                    .find(|n| !n.is_empty())
+            })
+            .collect();
+        if names.len() < 2 && shown.len() < 2 && !s.is_group() {
+            continue;
+        }
+        let no_name = members.iter().filter(|t| t.data.counterparty_name.as_deref().is_none_or(str::is_empty)).count();
+        let merchants: HashSet<String> = members
+            .iter()
+            .filter_map(|t| t.data.remittance.as_deref())
+            .map(|r| normalise_name(remittance_merchant(r)))
+            .collect();
+        let key = match &s.detected.key.party {
+            Party::Mandate { mandate_ref, via, .. } => format!(
+                "mandate (reference {}, merchant via {})",
+                if mandate_ref.is_empty() { "dropped as single-use" } else { "kept" },
+                via.is_some()
+            ),
+            Party::Iban { via, .. } => format!("IBAN (merchant via {})", via.is_some()),
+            Party::Name(_) => "name".to_owned(),
+        };
+        let (ibans, no_iban) = distinct(&members, |d| d.counterparty_iban.as_deref());
+        let (creditors, no_creditor) = distinct(&members, |d| d.creditor_id.as_deref());
+        let (mandates, no_mandate) = distinct(&members, |d| d.mandate_ref.as_deref());
+        let (ultimates, _) = distinct(&members, |d| d.ultimate_counterparty.as_deref());
+        let slashes = members.iter().filter(|t| t.data.remittance.as_deref().is_some_and(|r| r.contains("//"))).count();
+        let processors =
+            members.iter().filter(|t| t.data.counterparty_name.as_deref().is_some_and(is_payment_processor)).count();
+        println!(
+            "  mixed series: {} {:?}, {} bookings, {:?}, counts {}, key {key}, shown names {}, counterparty names {} (missing {no_name}), remittance merchants {}, IBANs {ibans} (missing {no_iban}), creditor IDs {creditors} (missing {no_creditor}), mandates {mandates} (missing {no_mandate}), ultimate parties {ultimates}, '//' in remittance {slashes}, processor names {processors}",
+            if s.is_group() { "group" } else { "fixed" },
+            s.detected.cadence,
+            members.len(),
+            s.section,
+            s.counts,
+            shown.len(),
+            names.len(),
+            merchants.len(),
+        );
+    }
+}
+
 fn mask(text: &str) -> String {
     const KEEP: [&str; 8] =
         ["Ihr Einkauf bei", "Ihre Bestellung bei", "Einkauf bei", "Bestellung bei", "PP.", ".PP", "Klarna", "PayPal"];
@@ -581,8 +905,13 @@ fn fxhash(s: &str) -> u64 {
 }
 
 /// Credits grouped by series key, anonymised: share of credits, count, distinct months, spread of
-/// the day of month, amount spread, key kind, and whether detection kept it.
-fn credit_shapes(txs: &[restgeld_core::Transaction], accounts: &[restgeld_core::Account], total: i64) {
+/// the day of month, amount spread, key kind, and whether detection kept it. Returns the bookings
+/// of the largest source.
+fn credit_shapes(
+    txs: &[restgeld_core::Transaction],
+    accounts: &[restgeld_core::Account],
+    total: i64,
+) -> Vec<restgeld_core::TransactionId> {
     use std::collections::HashMap;
 
     use chrono::Datelike;
@@ -646,7 +975,8 @@ fn credit_shapes(txs: &[restgeld_core::Transaction], accounts: &[restgeld_core::
                 - i32::try_from(first.month()).unwrap_or(0);
             #[allow(clippy::cast_precision_loss)]
             let ratio = t.data.amount.cents() as f64 / median as f64;
-            println!("  m+{offset:<2} day {:>2}  x{ratio:.2}  {:?}", d.day(), d.weekday());
+            println!("  m+{offset:<2} day {:>2}  x{ratio:.4}  {:?}", d.day(), d.weekday());
         }
     }
+    rows.first().map_or_else(Vec::new, |(_, v)| v.iter().map(|t| t.id).collect())
 }

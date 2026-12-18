@@ -1,6 +1,6 @@
 //! Accounts, imported transactions, balances and transfer links (add-camt-import design D2–D6).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use restgeld_core::{
@@ -9,7 +9,7 @@ use restgeld_core::{
 use rusqlite::{OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
-use crate::{Store, StoreError};
+use crate::{ConnectionId, Store, StoreError};
 
 /// Days within which a transfer's counterpart must be booked.
 pub const TRANSFER_WINDOW_DAYS: i64 = 5;
@@ -35,6 +35,77 @@ pub struct ImportBatch<'a> {
     pub balances: &'a [Balance],
     pub transactions: &'a [TransactionData],
     pub pending_skipped: usize,
+}
+
+/// The format an account is fetched in from the bank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FetchFormat {
+    Camt,
+    Mt940,
+}
+
+impl FetchFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Camt => "camt",
+            Self::Mt940 => "mt940",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "camt" => Some(Self::Camt),
+            "mt940" => Some(Self::Mt940),
+            _ => None,
+        }
+    }
+}
+
+/// `imports.file_name` of a fetch starts with this, which no file name can: `fints://camt`.
+pub const FETCH_MARKER: &str = "fints://";
+
+/// One account's fetch from the bank, for [`Store::import_fetch`].
+#[derive(Clone, Copy, Debug)]
+pub struct AccountFetch<'a> {
+    pub format: FetchFormat,
+    pub connection: ConnectionId,
+    /// The account as the connection lists it.
+    pub identifier: &'a str,
+    /// When it was fetched (`YYYY-MM-DDTHH:MM:SS`, the app's date): the next fetch of the account
+    /// starts 14 days before.
+    pub at: &'a str,
+}
+
+/// The latest import of an account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastImport {
+    /// `YYYY-MM-DDTHH:MM:SS`, local time.
+    pub at: String,
+    /// A fetch from the bank, not an export file.
+    pub from_bank: bool,
+}
+
+/// The SHA-256 over the parts of a fetch in hexadecimal, for `imports.file_sha256`: each part is
+/// followed by a separator, so moving bytes between parts changes it.
+pub fn digest<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
+    let mut h = Sha256::new();
+    for part in parts {
+        h.update(part);
+        h.update([0x1e]);
+    }
+    h.finalize().iter().fold(String::with_capacity(64), |mut s, b| {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+fn has_file_bookings(conn: &rusqlite::Connection, account: AccountId) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM imports WHERE account_id = ?1 AND file_name NOT LIKE ?2)",
+        params![account.0, format!("{FETCH_MARKER}%")],
+        |r| r.get(0),
+    )
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,9 +269,15 @@ impl Store {
     }
 
     /// Deletes the account with its transactions, balances and links; linked counterparts on
-    /// other accounts are no longer transfers.
+    /// other accounts are no longer transfers. Bank connections untick it and forget its fetches,
+    /// so ticked again it is fetched as at first (bank-sync: Start over from the bank).
     pub fn delete_account(&mut self, id: AccountId) -> Result<(), StoreError> {
         let tx = self.conn_mut().transaction()?;
+        let identifier: Option<String> =
+            tx.query_row("SELECT identifier FROM accounts WHERE id = ?1", [id.0], |r| r.get(0)).optional()?;
+        if let Some(identifier) = identifier {
+            crate::bank::forget_account(&tx, &identifier)?;
+        }
         // Peers on other accounts of links that touch this account stop being transfers.
         tx.execute(
             "UPDATE transactions SET is_transfer = 0
@@ -225,14 +302,70 @@ impl Store {
     // ------------------------------------------------------------------ import
 
     /// Imports one file's data for one account in a single database transaction
-    /// (statement-import: Atomic per file, No duplicates).
+    /// (statement-import: Atomic per file, No duplicates). An account that is fetched as MT940
+    /// takes no files (bank-sync: Either fetch or files for MT940 accounts).
     pub fn import_batch(&mut self, account: AccountId, batch: &ImportBatch) -> Result<ImportCounts, StoreError> {
+        self.import(account, batch, None)
+    }
+
+    /// Imports one fetch of one account from the bank, all its parts as one statement, and notes
+    /// the fetch at the connection, in a single database transaction (bank-sync: No duplicates
+    /// across fetch and file, Atomic per account, Fetch period). The format of the first fetch
+    /// stays the account's format; `batch.file_name` is replaced by the fetch marker.
+    pub fn import_fetch(
+        &mut self,
+        account: AccountId,
+        fetch: &AccountFetch,
+        batch: &ImportBatch,
+    ) -> Result<ImportCounts, StoreError> {
+        self.import(account, batch, Some(fetch))
+    }
+
+    /// The format the account is fetched in, once it was fetched.
+    pub fn fetched_as(&self, account: AccountId) -> Result<Option<FetchFormat>, StoreError> {
+        let format: Option<Option<String>> = self
+            .conn()
+            .query_row("SELECT fetched_as FROM accounts WHERE id = ?1", [account.0], |r| r.get(0))
+            .optional()?;
+        Ok(format.flatten().as_deref().and_then(FetchFormat::parse))
+    }
+
+    /// Whether the account holds bookings that came from export files.
+    pub fn has_file_bookings(&self, account: AccountId) -> Result<bool, StoreError> {
+        Ok(has_file_bookings(self.conn(), account)?)
+    }
+
+    fn import(
+        &mut self,
+        account: AccountId,
+        batch: &ImportBatch,
+        fetch: Option<&AccountFetch>,
+    ) -> Result<ImportCounts, StoreError> {
         let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         let tx = self.conn_mut().transaction()?;
+        let fetched_as: Option<String> =
+            tx.query_row("SELECT fetched_as FROM accounts WHERE id = ?1", [account.0], |r| r.get(0))?;
+        let fetched_as = fetched_as.as_deref().and_then(FetchFormat::parse);
+        let file_name = match fetch.map(|f| f.format) {
+            // The same booking reads differently in MT940 and in a CAMT file, so the fingerprint
+            // cannot tell that it is one booking: such an account has one source only.
+            None if fetched_as == Some(FetchFormat::Mt940) => return Err(StoreError::FilledFromBank),
+            None => batch.file_name.to_owned(),
+            Some(format) => {
+                if fetched_as.is_some_and(|fixed| fixed != format) {
+                    return Err(StoreError::FormatFixed);
+                }
+                if format == FetchFormat::Mt940 && has_file_bookings(&tx, account)? {
+                    return Err(StoreError::HasFileBookings);
+                }
+                tx.execute("UPDATE accounts SET fetched_as = ?2 WHERE id = ?1", params![account.0, format.as_str()])?;
+                format!("{FETCH_MARKER}{}", format.as_str())
+            }
+        };
         tx.execute(
             "INSERT INTO imports (account_id, file_name, archive_name, file_sha256, imported_at, read, new, duplicate, pending_skipped)
              VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 0, ?6)",
-            params![account.0, batch.file_name, batch.archive_name, batch.file_sha256, now, batch.pending_skipped as i64],
+            params![account.0, file_name, batch.archive_name, batch.file_sha256, now, batch.pending_skipped as i64],
         )?;
         let import_id = tx.last_insert_rowid();
         let mut counts = ImportCounts {
@@ -290,17 +423,27 @@ impl Store {
             "UPDATE imports SET read = ?2, new = ?3, duplicate = ?4 WHERE id = ?1",
             params![import_id, counts.read as i64, counts.new as i64, counts.duplicate as i64],
         )?;
+        if let Some(fetch) = fetch {
+            crate::bank::note_account_fetch(&tx, fetch.connection, fetch.identifier, fetch.at)?;
+        }
         tx.commit()?;
         Ok(counts)
     }
 
-    /// When the latest import of an account ran (`YYYY-MM-DDTHH:MM:SS`, local time).
-    pub fn last_import(&self, account: AccountId) -> Result<Option<String>, StoreError> {
+    /// When the latest import of an account ran, and whether it was a fetch from the bank.
+    pub fn last_import(&self, account: AccountId) -> Result<Option<LastImport>, StoreError> {
         Ok(self
             .conn()
-            .query_row("SELECT max(imported_at) FROM imports WHERE account_id = ?1", [account.0], |r| r.get(0))
-            .optional()?
-            .flatten())
+            .query_row(
+                "SELECT imported_at, file_name FROM imports WHERE account_id = ?1
+                 ORDER BY imported_at DESC, id DESC LIMIT 1",
+                [account.0],
+                |r| {
+                    let file_name: String = r.get(1)?;
+                    Ok(LastImport { at: r.get(0)?, from_bank: file_name.starts_with(FETCH_MARKER) })
+                },
+            )
+            .optional()?)
     }
 
     // ------------------------------------------------------------------ balances
@@ -372,6 +515,15 @@ impl Store {
         );
         let mut st = self.conn().prepare(&sql)?;
         Ok(st.query_map([account.map(|a| a.0)], tx_from_row)?.collect::<Result<_, _>>()?)
+    }
+
+    /// The transactions a bank fetch stored, as opposed to export files; for the check tools.
+    pub fn fetched_transactions(&self) -> Result<HashSet<TransactionId>, StoreError> {
+        let mut st = self.conn().prepare(
+            "SELECT t.id FROM transactions t JOIN imports i ON i.id = t.import_id WHERE i.file_name LIKE ?1",
+        )?;
+        let ids = st.query_map([format!("{FETCH_MARKER}%")], |r| r.get(0).map(TransactionId))?;
+        Ok(ids.collect::<Result<_, _>>()?)
     }
 
     pub fn transaction(&self, id: TransactionId) -> Result<Option<Transaction>, StoreError> {

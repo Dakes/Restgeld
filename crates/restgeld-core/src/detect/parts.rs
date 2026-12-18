@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{Days, NaiveDate};
 
 use super::{
-    DetectedSeries, Member, SeriesKind, cadence, fixed_series, group, series_name,
+    DetectedSeries, Member, SeriesKind, cadence, fixed_series, group, recent_series, series_name,
     stats::{self, confidence},
 };
 use super::{SeriesKey, SeriesRule, rule_amount};
@@ -70,16 +70,26 @@ pub(super) fn split<'a>(
             left.sort_by_key(|m| (m.date(), m.tx.id));
             out.push((key.clone(), left));
         }
-        // One subscription among other bookings: it is the counterparty's series, unless the
-        // counterparty already is one as a whole (outliers set aside) or a spending group.
+        // One subscription among other bookings is the counterparty's series, unless the
+        // counterparty is one as a whole (outliers set aside), a spending group, or it is `superseded`.
         _ if fixed_series(key, &rest, data_date).is_none()
-            && group::group_series(key, &rest, data_date, None).is_none() =>
+            && group::group_series(key, &rest, data_date, None).is_none()
+            && !superseded(key, &found[0].1, &rest, data_date) =>
         {
             out.push((key.clone(), found.pop().expect("one found").1));
         }
         _ => out.push((key.clone(), rest)),
     }
     out
+}
+
+/// Whether the single amount group `part` of a counterparty has ended while the counterparty's
+/// last months are a current series (recurrence-detection: Long histories): an old level paid to
+/// the cent must not hide a salary or rent whose amounts now differ a little. An ended group
+/// with nothing current after it stays the counterparty's series, so it is still shown as ended.
+fn superseded(key: &SeriesKey, part: &[Member], rest: &[Member], data_date: NaiveDate) -> bool {
+    fixed_series(key, part, data_date).is_some_and(|s| s.ended)
+        && recent_series(key, rest, data_date, None).is_some_and(|s| !s.ended)
 }
 
 /// One subscription whose price changed is two amount groups, one after the other: joined when

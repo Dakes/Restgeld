@@ -42,3 +42,31 @@ SIL Open Font License 1.1. The full license text is in
 ## GPUI
 
 restgeld uses GPUI (<https://github.com/zed-industries/gpui>), Apache License 2.0.
+
+## FinTS and HTTPS
+
+Bank sync uses these libraries:
+
+- fints-client (<https://github.com/cgrossde/fints-client>), MIT License. Copyright (c) 2025
+  Florian Minnecker and contributors (fints-rs), Copyright (c) 2026 Christoph Gross.
+- ureq (<https://github.com/algesten/ureq>), MIT License or Apache License 2.0.
+- rustls (<https://github.com/rustls/rustls>), Apache License 2.0, ISC License or MIT License.
+- ring (<https://github.com/briansmith/ring>), Apache License 2.0 and ISC License.
+
+## Bank directory
+
+The addresses of the banks' FinTS servers come from the bank directory inside fints-client
+(`data/fints_institutes.csv`), a copy of the FinTS-Bankenliste of Deutsche Kreditwirtschaft
+(SIZ GmbH).
+
+## Root certificates
+
+Bank sync trusts the root certificates of Mozilla's CA list, compiled in through webpki-roots
+(<https://github.com/rustls/webpki-roots>), Community Data License Agreement Permissive 2.0.
+
+## Flicker code test examples
+
+The tests of the chipTAN flicker code (`crates/restgeld-fints/src/flicker.rs`) use the examples of
+hbci4java's `FlickerTest` (<https://github.com/hbci4j/hbci4java>), GNU Lesser General Public
+License 2.1; one of them is the example of the HHD 1.4 specification. They are test data and not
+part of the program.

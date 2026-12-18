@@ -31,6 +31,41 @@ pub struct Settings {
     /// The app's currency (currency: Currency setting); files without it had the euro.
     pub currency: Currency,
     pub forecast: ForecastPrefs,
+    /// Fetch every connection with a remembered PIN after start (bank-sync: Fetch at start).
+    pub fetch_at_start: bool,
+    /// Bars of the flicker code (bank-connection: Flicker code).
+    pub flicker: FlickerPrefs,
+}
+
+/// Width and speed of the flicker code's bars, as the user set them for their TAN generator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FlickerPrefs {
+    /// Width of the five bars together, in logical pixels.
+    pub width: u32,
+    /// Frames a second.
+    pub speed: u32,
+}
+
+impl FlickerPrefs {
+    pub const WIDTHS: std::ops::RangeInclusive<u32> = 200..=520;
+    pub const WIDTH_STEP: u32 = 20;
+    pub const SPEEDS: std::ops::RangeInclusive<u32> = 6..=40;
+    pub const SPEED_STEP: u32 = 2;
+
+    /// Values out of range, from an edited file, are moved into it.
+    pub fn clamped(self) -> Self {
+        Self {
+            width: self.width.clamp(*Self::WIDTHS.start(), *Self::WIDTHS.end()),
+            speed: self.speed.clamp(*Self::SPEEDS.start(), *Self::SPEEDS.end()),
+        }
+    }
+}
+
+impl Default for FlickerPrefs {
+    fn default() -> Self {
+        Self { width: 300, speed: 16 }
+    }
 }
 
 /// Settings with every invalid value left out (it takes its default), and whether there was one.
@@ -42,6 +77,11 @@ fn parse_lenient(text: &str) -> Result<(Settings, bool), toml::de::Error> {
         let (kept, d) = valid_entries::<ForecastPrefs>(forecast);
         dropped |= d;
         table.insert("forecast".into(), toml::Value::Table(kept));
+    }
+    if let Some(toml::Value::Table(flicker)) = table.get("flicker") {
+        let (kept, d) = valid_entries::<FlickerPrefs>(flicker);
+        dropped |= d;
+        table.insert("flicker".into(), toml::Value::Table(kept));
     }
     let (kept, d) = valid_entries::<Settings>(&table);
     Ok((toml::Value::Table(kept).try_into()?, dropped || d))
@@ -142,6 +182,8 @@ mod tests {
             decorations: DecorationsMode::Hide,
             currency: Currency::from_code("CHF").unwrap(),
             forecast: ForecastPrefs { buffer_cents: 150_000, horizon_months: 24, ..ForecastPrefs::default() },
+            fetch_at_start: true,
+            flicker: FlickerPrefs { width: 360, speed: 20 },
         };
         file.save(&s).unwrap();
         assert!(std::fs::read_to_string(file.path()).unwrap().contains("currency = \"CHF\""));
@@ -163,6 +205,25 @@ mod tests {
         assert_eq!(loaded.settings.currency, Currency::EUR);
         assert_eq!(loaded.settings.language, Some(Language::De), "the other values stay");
         assert!(loaded.set_aside.is_some());
+    }
+
+    // bank-sync: Fetch at start / Default; a settings file of 0.1.0 has none of the bank keys.
+    #[test]
+    fn old_settings_file_without_the_key_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "language = \"de\"\ncurrency = \"EUR\"\n[forecast]\nbuffer_cents = 100000\n").unwrap();
+        let loaded = SettingsFile::new(&path).load_checked();
+        assert_eq!(loaded.set_aside, None);
+        assert!(!loaded.settings.fetch_at_start, "off by default");
+        assert_eq!(loaded.settings.flicker, FlickerPrefs::default());
+
+        std::fs::write(&path, "fetch_at_start = true\n[flicker]\nwidth = 380\nspeed = \"fast\"\n").unwrap();
+        let loaded = SettingsFile::new(&path).load_checked();
+        assert!(loaded.settings.fetch_at_start);
+        assert_eq!(loaded.settings.flicker, FlickerPrefs { width: 380, ..FlickerPrefs::default() });
+        assert!(loaded.set_aside.is_some(), "the invalid speed is reported");
+        assert_eq!(FlickerPrefs { width: 5, speed: 900 }.clamped(), FlickerPrefs { width: 200, speed: 40 });
     }
 
     #[test]

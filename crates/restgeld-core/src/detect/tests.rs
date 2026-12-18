@@ -404,9 +404,9 @@ fn weekly_supermarket_group() {
 
 #[test]
 fn rare_spending_is_no_group() {
-    // Five pharmacy visits in three months: sporadic, not a habit.
-    let dates = [d(2026, 9, 3), d(2026, 9, 25), d(2026, 10, 14), d(2026, 11, 2), d(2026, 11, 21)];
-    let amounts = [-1290, -4550, -830, -2210, -1675];
+    // Four pharmacy visits in three months: about one a month is sporadic, not a habit.
+    let dates = [d(2026, 9, 3), d(2026, 9, 25), d(2026, 10, 14), d(2026, 11, 21)];
+    let amounts = [-1290, -4550, -830, -1675];
     let txs: Vec<Transaction> = dates
         .into_iter()
         .zip(amounts)
@@ -446,6 +446,55 @@ fn twice_a_month_becomes_a_monthly_group() {
         }
     );
     assert!(s.confidence <= 75);
+}
+
+#[test]
+fn an_everyday_chain_in_half_the_months_is_a_group() {
+    // Months ending 30 Nov: purchases in Nov, Aug and Jul (twice), none in Oct, Sep and Jun; the
+    // first one in May lies before the window.
+    let dates = [d(2026, 5, 12), d(2026, 7, 6), d(2026, 7, 20), d(2026, 8, 25), d(2026, 11, 14)];
+    let amounts = [-1990, -1745, -3120, -2655, -2380];
+    let txs: Vec<Transaction> =
+        dates.into_iter().zip(amounts).zip(1..).map(|((date, c), id)| named(id, date, c, "PENNY Markt 1234")).collect();
+    let s = only(run(&txs, d(2026, 11, 30)));
+    assert_eq!((s.cadence, s.ended), (Cadence::Monthly, false));
+    // Sums 23.80, 0, 0, 26.55, 48.65 and 0 over six months.
+    assert!(matches!(s.kind, SeriesKind::Group { average, .. } if average == Money::from_cents(-1650)), "{s:#?}");
+    // Without November only two of six months had purchases.
+    assert_eq!(run(&txs[..4], d(2026, 11, 30)), []);
+}
+
+#[test]
+fn one_and_a_half_purchases_per_month_with_purchases_make_a_habit() {
+    // A bakery in three of six months (Jun twice, Jul, Sep twice): five purchases.
+    let dates = [d(2026, 6, 6), d(2026, 6, 24), d(2026, 7, 15), d(2026, 9, 9), d(2026, 9, 27)];
+    let amounts = [-840, -1260, -975, -1130, -685];
+    let txs: Vec<Transaction> = dates
+        .into_iter()
+        .zip(amounts)
+        .zip(1..)
+        .map(|((date, c), id)| named(id, date, c, "Baeckerei Kornfeld"))
+        .collect();
+    let s = only(run(&txs, d(2026, 11, 30)));
+    assert_eq!((s.cadence, s.ended), (Cadence::Monthly, false));
+    assert!(matches!(s.kind, SeriesKind::Group { average, .. } if average == Money::from_cents(-815)), "{s:#?}");
+}
+
+#[test]
+fn a_spending_group_ends_after_three_empty_months() {
+    // Twice a month from March to mid-August, then no more.
+    let dates: Vec<NaiveDate> = (3..=8).flat_map(|m| [d(2026, m, 3), d(2026, m, 14)]).collect();
+    let txs: Vec<Transaction> = dates
+        .into_iter()
+        .zip(1..)
+        .map(|(date, id)| named(id, date, -(2200 + id * 370 % 1500), "tegut Markt 31"))
+        .collect();
+    // Two and a half months after 14 Aug: a pause a habit in half the months may take.
+    let s = only(run(&txs, d(2026, 10, 30)));
+    assert!(matches!(s.kind, SeriesKind::Group { .. }) && !s.ended, "{s:#?}");
+    // Three months plus tolerance after it: ended.
+    let s = only(run(&txs, d(2026, 11, 25)));
+    assert!(matches!(s.kind, SeriesKind::Group { .. }) && s.ended, "{s:#?}");
 }
 
 /// A `PayPal` direct debit as GLS exports it: one mandate for everything, no ultimate creditor, the
@@ -612,6 +661,58 @@ fn girocard_debits_with_a_mandate_per_purchase_form_one_group() {
     assert_eq!(s.members.len(), 30, "old and new format, all mandates");
     assert!(!s.ended);
     assert!(s.confidence <= 75);
+}
+
+/// A debit card of the bank (girocard and credit card in one): the card issuer debits every
+/// purchase with its own creditor ID and a new mandate, the shop as ultimate creditor. No series
+/// may hold purchases of two shops (recurrence-detection: Single-use mandates).
+#[test]
+fn a_card_issuer_does_not_bundle_different_shops() {
+    let shops = ["NETTO Marken-Discount", "REWE Markt", "Aral Tankstelle", "Buchhandlung Lesezeichen"];
+    let mut txs = vec![];
+    let mut id = 0i64;
+    for month in 6u32..=11 {
+        for day in [4u32, 12, 19, 26] {
+            id += 1;
+            let shop = shops[usize::try_from(id * 3 + i64::from(month)).unwrap() % shops.len()];
+            let mut t = named(id, d(2026, month, day), -(1_200 + (id % 5) * 700), "Musterbank Kartenservice");
+            t.data.creditor_id = Some("DE98ZZZ09999999999".into());
+            t.data.mandate_ref = Some(format!("KRT{id:08}"));
+            t.data.ultimate_counterparty = Some(shop.into());
+            txs.push(t);
+        }
+    }
+    let shop_of: HashMap<TransactionId, String> =
+        txs.iter().map(|t| (t.id, t.data.ultimate_counterparty.clone().unwrap())).collect();
+    let found = run(&txs, d(2026, 11, 30));
+    for s in &found {
+        let shops: HashSet<&String> = s.members.iter().map(|id| &shop_of[id]).collect();
+        assert_eq!(shops.len(), 1, "a series across shops: {s:#?}");
+    }
+    // Each shop is a counterparty of its own: NETTO, visited every month, is a group.
+    assert!(found.iter().any(|s| shop_of[&s.members[0]].starts_with("NETTO")), "{found:#?}");
+}
+
+/// One drugstore chain with one creditor ID for all its branches; the ultimate creditor names
+/// the branch. One brand: all branches are one spending group.
+#[test]
+fn a_chain_with_one_creditor_for_its_branches_stays_one_group() {
+    let branches = ["dm-drogerie markt Musterstadt", "dm-drogerie markt Nordstadt", "dm-drogerie markt Suedstadt"];
+    let mut txs = vec![];
+    let mut id = 0i64;
+    for month in 6u32..=11 {
+        for day in [5u32, 16, 25] {
+            id += 1;
+            let mut t = named(id, d(2026, month, day), -(900 + (id % 4) * 650), "Zahlungsnetz GmbH");
+            t.data.creditor_id = Some("DE55ZZZ00000654321".into());
+            t.data.mandate_ref = Some(format!("ELV{id:08}"));
+            t.data.ultimate_counterparty = Some(branches[usize::try_from(id).unwrap() % branches.len()].into());
+            txs.push(t);
+        }
+    }
+    let s = only(run(&txs, d(2026, 11, 30)));
+    assert!(matches!(s.kind, SeriesKind::Group { .. }), "{:?}", s.kind);
+    assert_eq!(s.members.len(), 18, "all branches");
 }
 
 /// The shape of real Netto purchases in the last six months: 1, 0, 1, 0, 1, 1. A supermarket is
@@ -1031,6 +1132,38 @@ fn one_subscription_among_random_purchases_is_the_counterpartys_series() {
     // One subscription needs no part key; the purchases stay unassigned.
     assert_eq!((s.key.part, s.members.len()), (None, 10));
     assert_eq!(s.kind, SeriesKind::Fixed { amount: Money::from_cents(-899) });
+}
+
+#[test]
+fn an_ended_subscription_among_purchases_stays_shown_as_ended() {
+    // An e-book flat rate of 7.99 € for two years, cancelled eight months ago; single e-books of
+    // 4.59 € to 11.89 € at the same shop all along, so the whole history is no fixed series.
+    let mut txs: Vec<Transaction> =
+        monthly(2024, 1, 5, 24).into_iter().zip(1..).map(|(date, id)| paypal(id, date, -799, "Buchladen")).collect();
+    let buys = [
+        (2024, 2, 17, -499),
+        (2024, 4, 3, -1_099),
+        (2024, 6, 22, -649),
+        (2024, 9, 9, -1_149),
+        (2024, 11, 28, -549),
+        (2025, 2, 14, -999),
+        (2025, 5, 2, -459),
+        (2025, 7, 19, -1_049),
+        (2025, 9, 30, -599),
+        (2025, 12, 11, -1_129),
+        (2026, 2, 23, -479),
+        (2026, 5, 8, -1_079),
+        (2026, 7, 1, -529),
+        (2026, 8, 12, -1_189),
+    ];
+    for (i, (y, m, day, c)) in buys.into_iter().enumerate() {
+        txs.push(paypal(100 + i as i64, d(y, m, day), c, "Buchladen"));
+    }
+    txs.sort_by_key(|t| t.data.booking_date);
+    // Nothing of the shop recurs now, so the last months do not replace the old subscription.
+    let s = only(run(&txs, d(2026, 8, 20)));
+    assert_eq!((s.key.part, s.members.len(), s.ended), (None, 24, true), "{s:#?}");
+    assert_eq!(s.kind, SeriesKind::Fixed { amount: Money::from_cents(-799) });
 }
 
 #[test]

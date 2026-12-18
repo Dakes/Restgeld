@@ -12,8 +12,6 @@ use crate::Money;
 const ONE_OFF_FACTOR: i64 = 5;
 /// Days that decide between a weekly and a monthly rate.
 const RECENT_DAYS: u64 = 90;
-/// Purchases per month with purchases that make a habit.
-const MIN_PER_ACTIVE_MONTH: usize = 2;
 /// At least this many months of history in the window.
 const MIN_HISTORY_MONTHS: usize = 3;
 /// Window: 26 weeks or 6 months before the data date.
@@ -21,17 +19,18 @@ const WEEKS_IN_WINDOW: u64 = 26;
 const MONTHS_IN_WINDOW: u32 = 6;
 const CAUTIOUS_PERCENTILE: usize = 80;
 const OPTIMISTIC_PERCENTILE: usize = 20;
+/// A group ends this many empty periods plus tolerance after its last purchase: a habit may skip
+/// half its months, so two empty months in a row are no end yet.
+const ENDED_AFTER_PERIODS: u32 = 3;
 
 /// A habit rather than sporadic purchases (recurrence-detection: Spending groups): over the last
-/// 6 rolling months (those since the first purchase, at least 3), purchases in at least two
-/// thirds of them and on average at least two per month with purchases. A month off (holiday)
-/// does not matter; one random purchase a month never qualifies. Whether a habit stopped is the
-/// ended rule's job.
+/// 6 rolling months (those since the first purchase, at least 3), purchases in at least half of
+/// them and on average at least one and a half per month with purchases. Months off (holiday,
+/// another shop for a while) do not matter; one random purchase a month never qualifies. Whether
+/// a habit stopped is the ended rule's job.
 fn is_habit(members: &[Member], data_date: NaiveDate) -> bool {
     let Some(first) = members.first().map(Member::date) else { return false };
-    // Groceries, drugstores and fuel are everyday needs: one purchase a month already is a habit.
     let everyday = members.iter().filter_map(|m| m.name).any(is_everyday_chain);
-    let per_active_month = if everyday { 1 } else { MIN_PER_ACTIVE_MONTH };
     let months: Vec<usize> = (0..MONTHS_IN_WINDOW)
         .map(|k| bounds(Cadence::Monthly, data_date, k))
         .filter(|&(_, end)| end >= first)
@@ -39,7 +38,9 @@ fn is_habit(members: &[Member], data_date: NaiveDate) -> bool {
         .collect();
     let active = months.iter().filter(|&&n| n > 0).count();
     let total: usize = months.iter().sum();
-    months.len() >= MIN_HISTORY_MONTHS && active * 3 >= months.len() * 2 && total >= active * per_active_month
+    // Groceries, drugstores and fuel are everyday needs: one purchase a month already is a habit.
+    let often_enough = if everyday { total >= active } else { total * 2 >= active * 3 };
+    months.len() >= MIN_HISTORY_MONTHS && active * 2 >= months.len() && often_enough
 }
 
 /// Normalised name words of chains for everyday needs (groceries, drugstores, fuel) in Germany.
@@ -131,7 +132,7 @@ pub(super) fn group_series(
     let strength = KeyStrength::Name;
     let latest = members.last()?;
     let last_date = latest.date();
-    let due = cadence.add_periods(last_date, 2) + Days::new(cadence.tolerance_days() as u64);
+    let due = cadence.add_periods(last_date, ENDED_AFTER_PERIODS) + Days::new(cadence.tolerance_days() as u64);
     // With skewed spending (many small months, one large) the 80th percentile can lie below the
     // mean; cautious must never be the smaller estimate, nor optimistic the larger one.
     let mean = stats::mean(&sums);

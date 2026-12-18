@@ -14,29 +14,31 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/de/overview-dark.png">
-    <img width="50%" alt="Die Übersicht: 5 090 € frei verfügbar, das Verlaufsdiagramm mit echter Vergangenheit und Vorhersage-Spanne, die nächsten 30 Tage" src="docs/screenshots/de/overview-light.png">
+    <img width="50%" alt="Die Übersicht: 5 370 € frei verfügbar, das Verlaufsdiagramm mit echter Vergangenheit und Vorhersage-Spanne, die nächsten 30 Tage" src="docs/screenshots/de/overview-light.png">
   </picture>
 </p>
 
-restgeld liest die Kontoauszüge, die du im Online-Banking exportierst, findet alles, was
-wiederkehrt (Gehalt, Miete, Abos, der Wocheneinkauf), ergänzt, was du schon kommen siehst, und
-berechnet deinen Kontostand für die nächsten 12 Monate. Die große Zahl beantwortet eine Frage:
+restgeld holt die Buchungen deines Kontos per FinTS selbst bei deiner Bank ab (oder liest die
+Kontoauszüge, die du im Online-Banking exportierst), findet alles, was wiederkehrt (Gehalt, Miete,
+Abos, der Wocheneinkauf), ergänzt, was du schon kommen siehst, und berechnet deinen Kontostand für
+die nächsten 12 Monate. Die große Zahl beantwortet eine Frage:
 Wie viel ist frei verfügbar, ohne dass du unter deinen eigenen Puffer rutschst, auch im
 vorsichtigen Fall?
 
 - **Schnell.** Native Rust-App, von der Grafikkarte gezeichnet. Jeder Klick wirkt sofort, und die
   ganze Analyse von 10.000 Buchungen läuft in rund 25 ms neu.
 - **Privat.** Alles bleibt auf deinem Rechner, auf Wunsch mit Passwort verschlüsselt. Kein
-  Server, kein Konto, keine Telemetrie.
+  Server, kein Konto, keine Telemetrie; die einzige Verbindung, die restgeld aufbaut, geht zu
+  deiner Bank.
 - **Ehrlich mit Unsicherheit.** Du siehst den erwarteten Kontostand und eine Spanne von vorsichtig
   bis gut. „Frei verfügbar“ rechnet immer mit der vorsichtigen Linie.
 - **Du hast das letzte Wort.** Die Erkennung macht Vorschläge; du bestätigst, verwirfst,
   bearbeitest oder fasst zusammen, und restgeld merkt sich deine Entscheidungen.
 
 > [!NOTE]
-> Getestet ist restgeld bisher nur mit Exporten der GLS Bank. Es liest die standardisierten
-> Formate CAMT.052 und CAMT.053, daher sollten Exporte anderer Banken ebenso funktionieren; siehe
-> [Banken](#banken).
+> Getestet ist restgeld bisher nur mit der GLS Bank, per Banksync und mit Export-Dateien. Der
+> Banksync spricht FinTS, Export-Dateien sind CAMT.052 oder CAMT.053, alles Standards, daher
+> sollten andere deutsche Banken ebenso funktionieren; siehe [Banken](#banken).
 
 ## Ein kurzer Rundgang
 
@@ -96,22 +98,25 @@ anders ausfällt? Markiere die Buchungen und wähle **Wiederkehrend machen**: re
 Rhythmus, du wählst den mittleren, letzten oder höchsten Betrag, und künftige Buchungen dieses
 Empfängers kommen automatisch dazu.
 
-### Konten: Import in Sekunden
+### Konten: mit deiner Bank verbunden
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/de/accounts-dark.png">
-    <img width="50%" alt="Konten: ein Girokonto, eine darüber abgerechnete Kreditkarte und die Ablagefläche für Bank-Exporte" src="docs/screenshots/de/accounts-light.png">
+    <img width="50%" alt="Konten: ein Girokonto, eine darüber abgerechnete Kreditkarte, die Ablagefläche für Bank-Exporte und die Verbindung zur Musterbank mit Jetzt abrufen, ihren Konten und der Freigabe" src="docs/screenshots/de/accounts-light.png">
   </picture>
 </p>
 
-Zieh den CAMT.052- oder CAMT.053-Export aus dem Online-Banking (eine ZIP oder mehrere
-XML-Dateien) ins Fenster. Überlappende Exporte werden entdoppelt. Umbuchungen zwischen deinen
-eigenen Konten und die monatliche Kreditkartenabrechnung werden erkannt, damit nichts doppelt
-zählt.
+Verbinde deine Bank einmal: Wähl sie aus der Liste (Suche nach Name oder Bankleitzahl), melde
+dich mit Anmeldenamen und PIN deines Online-Bankings an, gib in deiner Banking-App oder per TAN
+frei und wähl die Konten. Danach holt **Jetzt abrufen** die neuen Buchungen; der erste Abruf
+nimmt alles, was die Bank aufbewahrt, je nach Bank drei Monate bis einige Jahre. Mit einer
+passwortverschlüsselten Datenbank kann restgeld die PIN merken und beim Start abrufen.
 
-**Bald:** automatische Synchronisation mit deiner Bank per FinTS, damit neue Buchungen ohne
-Datei-Export ankommen.
+Du kannst weiterhin den CAMT.052- oder CAMT.053-Export aus dem Online-Banking (eine ZIP oder
+mehrere XML-Dateien) ins Fenster ziehen, etwa für ältere Jahre. Überlappende Exporte und Abrufe
+werden entdoppelt. Umbuchungen zwischen deinen eigenen Konten und die monatliche
+Kreditkartenabrechnung werden erkannt, damit nichts doppelt zählt.
 
 ### Sechs Farbschemata, Deutsch und Englisch
 
@@ -146,7 +151,16 @@ Beim ersten Start entscheidest du: **mit Passwort verschlüsseln** (empfohlen; S
 oder unverschlüsselt speichern. Unter Einstellungen → Sicherheit lässt sich das später ändern.
 
 Ein vergessenes Passwort lässt sich nicht wiederherstellen. Der Entsperr-Bildschirm bietet dann
-an, alles zu löschen und neu anzufangen; danach importierst du deine Kontoauszüge erneut.
+an, alles zu löschen und neu anzufangen; danach rufst du deine Buchungen erneut ab oder
+importierst sie.
+
+Der Banksync spricht nur mit dem FinTS-Server deiner Bank, dessen Adresse aus dem offiziellen
+Bankenverzeichnis in restgeld stammt, nur über HTTPS mit den eingebauten Root-Zertifikaten von
+Mozilla und nur, während du verbindest oder abrufst. Er liest nur: restgeld kann keinen Auftrag
+an die Bank senden. Deine PIN wird bei jedem Abruf abgefragt oder, wenn du willst, in der
+verschlüsselten Datenbank gemerkt. Schlägt etwas fehl, gibt dir **Fehlerprotokoll kopieren** die
+Schritte und die Rückmeldecodes der Bank für eine Fehlermeldung, ohne Namen, Kontonummern, Beträge
+oder Zugangsdaten.
 
 Mit `--data-dir <pfad>` oder `RESTGELD_DATA_DIR` liegen die Daten woanders. Die Einstellungen
 liegen dann im selben Ordner, sodass ein Testordner deine echte Einrichtung nie berührt.
@@ -170,7 +184,9 @@ und weniger erprobt als die für Linux.
 
 ### Nix / NixOS
 
-Das Repository ist ein Nix-Flake. Ohne Installation ausprobieren:
+Das Repository ist ein Nix-Flake. Sein Paket ist das offizielle Release für x86_64-Linux, dasselbe
+Programm wie im AppImage, für NixOS lauffähig gemacht; kompiliert wird nichts. Ohne Installation
+ausprobieren:
 
 ```sh
 nix run github:Dakes/Restgeld
@@ -188,8 +204,8 @@ environment.systemPackages = [ inputs.restgeld.packages.${pkgs.stdenv.hostPlatfo
 ```
 
 Mit Home Manager kommt dasselbe Paket in `home.packages`; ohne System-Flake installiert
-`nix profile install github:Dakes/Restgeld` es für deinen Benutzer. Einen Binär-Cache gibt es
-nicht, deshalb baut Nix restgeld beim ersten Mal auf deinem Rechner; das dauert einige Minuten.
+`nix profile install github:Dakes/Restgeld` es für deinen Benutzer. Ein neues Release kommt mit
+`nix flake update` in deinem System-Flake oder mit `nix profile upgrade --all`.
 
 ### Mit erfundenen Daten ausprobieren
 
@@ -198,25 +214,49 @@ restgeld --demo
 ```
 
 startet mit einem erfundenen Haushalt (14 Monate Buchungen auf zwei Konten, drei geplante
-Einträge) in einem temporären Ordner. Deine eigenen Daten bleiben unberührt. Alle Screenshots
-oben zeigen diese Demo.
+Einträge) und einer erfundenen Bank, „Musterbank eG“, an der du Verbinden, jede Art der Freigabe
+und Abrufen ausprobieren kannst, in einem temporären Ordner. Deine eigenen Daten bleiben
+unberührt. Alle Screenshots oben zeigen diese Demo.
 
 ## Banken
 
-restgeld liest die ISO-20022-Formate CAMT.052 und CAMT.053, die das Online-Banking deutscher
-Banken als Export anbietet. Getestet ist es bisher nur mit Exporten der GLS Bank. CAMT ist ein
-Standard, daher sollten Exporte anderer Banken ebenso funktionieren; klappt es mit deiner Bank
-nicht, eröffne bitte ein Issue (beschreib das Problem, häng nie einen echten Kontoauszug an).
+**Banksync** funktioniert mit Banken in Deutschland, die FinTS mit PIN und TAN anbieten, also mit
+den meisten Banken und Sparkassen. Du brauchst den Anmeldenamen deines Online-Bankings, deine PIN
+und die Freigabe, die du ohnehin nutzt (Banking-App oder TAN). Jede Bank muss die
+FinTS-Registrierung von restgeld erst übernehmen, und Banken tun das zu unterschiedlichen Zeiten:
+Bis dahin antwortet eine Bank, dass sie restgeld noch nicht kennt. Export-Dateien funktionieren in
+der Zeit trotzdem.
+
+restgeld ruft ein Konto als CAMT ab, wenn die Bank es anbietet, sonst als MT940. Ein Konto, das
+als MT940 abgerufen wird, nimmt keine Export-Dateien an, und ein Konto mit Buchungen aus
+Export-Dateien wird nicht als MT940 abgerufen: Beide Formate beschreiben dieselbe Buchung
+verschieden, sie stünde sonst doppelt da. CAMT-Konten nehmen beides.
+
+Was bisher getestet ist:
+
+| | Mit einer echten Bank | Ohne Bank (simulierte Bank, Testdaten) |
+|---|---|---|
+| Anmelden und Abruf als CAMT | GLS Bank | ja |
+| Abruf als MT940 | nein (die GLS bietet CAMT) | ja |
+| Freigabe in der Banking-App | GLS Bank | ja |
+| Eingetippte TAN | nein | ja |
+| photoTAN- oder QR-Bild | nein | ja |
+| chipTAN-Flickercode | nein | ja |
+
+Alles andere, vor allem jede andere Bank, ist ungetestet. Klappt es mit deiner Bank nicht, eröffne
+bitte ein Issue und häng das kopierte Fehlerprotokoll an; es enthält keine persönlichen Daten.
+
+**Export-Dateien:** restgeld liest die ISO-20022-Formate CAMT.052 und CAMT.053, die das
+Online-Banking deutscher Banken als Export anbietet. Getestet sind sie bisher nur mit Exporten der
+GLS Bank. CAMT ist ein Standard, daher sollten Exporte anderer Banken ebenso funktionieren; klappt
+es mit deiner Bank nicht, eröffne bitte ein Issue (beschreib das Problem, häng nie einen echten
+Kontoauszug an).
 
 restgeld funktioniert mit jeder Währung: Du wählst deine beim ersten Start und kannst sie in den
 Einstellungen ändern. Beträge erscheinen mit ihrem Symbol und ihren Nachkommastellen und werden
 nie umgerechnet; eine Datei in einer anderen Währung wird nicht importiert. Tausender trennt ein
 Leerzeichen (`1 234,50 €`), deshalb trennen beim Eintippen „.“ und „,“ in beiden Sprachen die
 Nachkommastellen ab: `1234,50` und `1234.50` sind derselbe Betrag.
-
-Eine automatische Synchronisation per FinTS (dem Online-Banking-Protokoll deutscher Banken) ist
-geplant und kommt bald: restgeld holt neue Buchungen dann selbst bei deiner Bank ab, der
-Datei-Export wird optional.
 
 ## Selbst bauen
 
@@ -243,8 +283,13 @@ Unter Windows brauchst du rustup, die Visual Studio Build Tools („Desktopentwi
 [Strawberry Perl](https://strawberryperl.com) für das mitgelieferte OpenSSL (das Perl von Git
 funktioniert nicht); dann in der PowerShell `cargo run --release -p restgeld`.
 
+Ein selbst gebautes restgeld hat keine FinTS-Produktregistrierung, die haben nur die offiziellen
+Releases: Es sagt das auf dem Konten-Bildschirm und kann nicht von Banken abrufen, Export-Dateien
+funktionieren wie gewohnt. Mit einer eigenen Registrierung der Deutschen Kreditwirtschaft setzt du
+sie beim Bauen: `RESTGELD_FINTS_PRODUCT_ID=<deine Nummer> cargo build --release -p restgeld`.
+
 Aufbau: `crates/restgeld-core` (Fachlogik, kein IO), `crates/restgeld-camt` (Kontoauszugsdateien),
-`crates/restgeld-store` (SQLite), `crates/restgeld` (die App). Geplant wird mit
+`crates/restgeld-fints` (Banksync), `crates/restgeld-store` (SQLite), `crates/restgeld` (die App). Geplant wird mit
 [OpenSpec](https://github.com/Fission-AI/OpenSpec) in `openspec/`; Code, Kommentare und
 Planungsdokumente sind auf Englisch. Änderungen stehen in [CHANGELOG.md](CHANGELOG.md).
 

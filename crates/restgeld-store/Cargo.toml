@@ -21,6 +21,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The password prompt of examples/revert_db.rs, without echo.
+rpassword = "7"
 
 [lints]
 workspace = true

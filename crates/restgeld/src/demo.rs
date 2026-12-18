@@ -12,9 +12,13 @@ use restgeld_core::{
     AccountId, AccountKind, Balance, BalanceKind, Currency, Money, TransactionData,
     forecast::{Cadence, PlannedEntry, PlannedId, PlannedKind, PlannedStatus},
 };
+use restgeld_fints::{BankAccount, BankError, Fetched, Format, Method, Picture};
 use restgeld_store::{ImportBatch, NewAccount, Store, StoreError};
 
-use crate::i18n::Language;
+use crate::{
+    banking::scripted::{ApprovalScript, Script, ScriptedAccount, ScriptedService},
+    i18n::Language,
+};
 
 pub const GIRO_IBAN: &str = "DE92123456781234567800";
 pub const CARD_ID: &str = "DE65123456781234567801";
@@ -349,6 +353,267 @@ pub fn seed_in(store: &mut Store, today: NaiveDate, language: Language) -> Resul
         store.insert_planned(e, today)?;
     }
     Ok((giro, card_acc))
+}
+
+// ---------------------------------------------------------------------------- the demo's bank
+
+/// The bank code of the demo's "Musterbank eG", and its savings account, fetched as MT940.
+pub const BANK_BLZ: &str = "12345678";
+pub const SAVINGS_IBAN: &str = "DE47123456781234567802";
+const BANK_NAME: &str = "Musterbank eG";
+const LOGIN: &str = "erika.mustermann";
+/// A bank that does not take restgeld's registration yet, to show that answer.
+const WAITING_BLZ: &str = "87654321";
+
+/// Connects the Musterbank in a seeded demo database: the checking account ticked, the card not
+/// offered by the bank, the savings account (MT940 only) not ticked yet (design D12).
+pub fn seed_bank(store: &mut Store) -> Result<(), StoreError> {
+    use restgeld_store::{FetchFormat, ReportedAccount};
+    let id = store.add_connection(BANK_BLZ, BANK_NAME, LOGIN)?;
+    let reported = |identifier: &str, product: &str, format| ReportedAccount {
+        identifier: identifier.to_owned(),
+        product_name: Some(product.to_owned()),
+        format,
+    };
+    store.report_accounts(
+        id,
+        &[
+            reported(GIRO_IBAN, "Girokonto", Some(FetchFormat::Camt)),
+            reported(CARD_ID, "Mastercard Gold", None),
+            reported(SAVINGS_IBAN, "Tagesgeld", Some(FetchFormat::Mt940)),
+        ],
+    )?;
+    store.select_account(id, GIRO_IBAN, true)?;
+    store.set_session(id, Some(&ScriptedService::session(BANK_BLZ, "921")))?;
+    Ok(())
+}
+
+/// The demo's invented banks, answering from what the seeded database holds: the last weeks of the
+/// checking account as CAMT plus a few new bookings, and a savings account as MT940.
+pub fn bank_service(
+    store: &Store,
+    today: NaiveDate,
+    delay: std::time::Duration,
+) -> Result<ScriptedService, StoreError> {
+    let giro = store.account_by_identifier(GIRO_IBAN)?;
+    let mut booked: Vec<TransactionData> = match &giro {
+        Some(giro) => store
+            .transactions(Some(giro.id))?
+            .into_iter()
+            .map(|t| t.data)
+            .filter(|t| t.booking_date + Days::new(30) >= today)
+            .collect(),
+        None => Vec::new(),
+    };
+    let yesterday = today - Days::new(1);
+    let new = [
+        tx(yesterday, -2_345, "Biomarkt am Platz", "Kartenzahlung Biomarkt"),
+        with_iban(tx(yesterday, -20_000, "Erika Mustermann", "Umbuchung Tagesgeld"), SAVINGS_IBAN),
+        tx(today, -480, "Bäckerei Krume", "Kartenzahlung Bäckerei"),
+    ];
+    let start = match &giro {
+        Some(giro) => store.current_balance(giro.id)?.map_or(0, |b| b.amount.cents()),
+        None => 0,
+    };
+    let closing = start + new.iter().map(|t| t.amount.cents()).sum::<i64>();
+    booked.extend(new);
+    let pending = tx(today, -1_290, "Buchhandlung Seitenweise", "Kartenzahlung, vorgemerkt");
+    let camt = Fetched::Camt {
+        booked: vec![camt_document(GIRO_IBAN, &booked, Some((today, closing)), "BOOK")],
+        pending: vec![camt_document(GIRO_IBAN, &[pending], None, "PDNG")],
+    };
+
+    let month = |n: u32| (today.with_day(1).expect("day 1") - Months::new(n)).pred_opt().expect("valid date");
+    let mut interest = tx(month(2), 410, "Musterbank eG", "Zinsen");
+    interest.entry_info = Some("Zinsgutschrift".into());
+    let savings = vec![
+        tx(today - Months::new(3), 500_000, "Erika Mustermann", "Einzahlung"),
+        interest.clone(),
+        TransactionData {
+            booking_date: month(1),
+            value_date: Some(month(1)),
+            amount: Money::from_cents(425),
+            ..interest.clone()
+        },
+        TransactionData {
+            booking_date: month(0),
+            value_date: Some(month(0)),
+            amount: Money::from_cents(440),
+            ..interest
+        },
+        with_iban(tx(yesterday, 20_000, "Erika Mustermann", "Umbuchung Tagesgeld"), GIRO_IBAN),
+    ];
+    let savings_balance = savings.iter().map(|t| t.amount.cents()).sum::<i64>();
+
+    let account = |identifier: &str, product: &str, format, days| BankAccount {
+        identifier: identifier.to_owned(),
+        product_name: Some(product.to_owned()),
+        format,
+        days_kept: days,
+    };
+    let methods = vec![
+        Method { id: "921".into(), name: "Musterbank-App".into(), app_approval: true },
+        Method { id: "911".into(), name: "chipTAN optisch".into(), app_approval: false },
+        Method { id: "902".into(), name: "photoTAN".into(), app_approval: false },
+    ];
+    let approvals = vec![
+        (
+            "921".to_owned(),
+            ApprovalScript::App {
+                message: "Bitte bestätigen Sie den Zugriff in Ihrer Musterbank-App.".into(),
+                automatic: true,
+                wait: crate::motion::DEMO_APPROVAL_WAIT,
+                polls: 2,
+            },
+        ),
+        (
+            "911".to_owned(),
+            ApprovalScript::Tan {
+                message: "Stecken Sie Ihre Karte in den TAN-Generator und halten Sie ihn an die Grafik.".into(),
+                // The example of the HHD specification.
+                flicker: Some("0248A0120452019980812345678".into()),
+                picture: None,
+                tan: String::new(),
+                attempts: 3,
+            },
+        ),
+        (
+            "902".to_owned(),
+            ApprovalScript::Tan {
+                message: "Scannen Sie die Grafik mit Ihrer photoTAN-App.".into(),
+                flicker: None,
+                picture: Some(Picture { mime: "image/png".into(), data: mosaic_png(today) }),
+                tan: String::new(),
+                attempts: 3,
+            },
+        ),
+    ];
+    let musterbank = Script {
+        methods: methods.clone(),
+        approvals,
+        approve_fetch: false,
+        accounts: vec![
+            ScriptedAccount {
+                account: account(GIRO_IBAN, "Girokonto", Some(Format::Camt), Some(365)),
+                fetched: Ok(camt),
+                balance: Ok(None),
+            },
+            ScriptedAccount {
+                account: account(CARD_ID, "Mastercard Gold", None, None),
+                fetched: Err(BankError::FormatNotOffered),
+                balance: Ok(None),
+            },
+            ScriptedAccount {
+                account: account(SAVINGS_IBAN, "Tagesgeld", Some(Format::Mt940), Some(400)),
+                fetched: Ok(Fetched::Mt940 { booked: savings, pending: 0 }),
+                balance: Ok(Some(restgeld_fints::Balance {
+                    cents: savings_balance,
+                    currency: "EUR".into(),
+                    date: Some(today),
+                })),
+            },
+        ],
+        delay,
+        ..Script::default()
+    };
+    let waiting = Script { methods, open_error: Some(BankError::NotRegistered), delay, ..Script::default() };
+    Ok(ScriptedService::new().bank(BANK_BLZ, BANK_NAME, musterbank).bank(WAITING_BLZ, "Sparkasse Musterstadt", waiting))
+}
+
+/// A camt.052 document of the account `iban` with these entries, all with status `status`.
+pub fn camt_document(
+    iban: &str,
+    entries: &[TransactionData],
+    closing: Option<(NaiveDate, i64)>,
+    status: &str,
+) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let amount = |cents: i64| format!("{}.{:02}", cents.unsigned_abs() / 100, cents.unsigned_abs() % 100);
+    let side = |cents: i64| if cents < 0 { "DBIT" } else { "CRDT" };
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:camt.052.001.08\"><BkToCstmrAcctRpt>\
+         <GrpHdr><MsgId>DEMO</MsgId><CreDtTm>2026-01-01T00:00:00</CreDtTm></GrpHdr><Rpt><Id>DEMO</Id>",
+    );
+    let _ = write!(xml, "<Acct><Id><IBAN>{iban}</IBAN></Id><Ccy>EUR</Ccy></Acct>");
+    if let Some((date, cents)) = closing {
+        let _ = write!(
+            xml,
+            "<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy=\"EUR\">{}</Amt><CdtDbtInd>{}</CdtDbtInd><Dt><Dt>{date}</Dt></Dt></Bal>",
+            amount(cents),
+            side(cents)
+        );
+    }
+    for t in entries {
+        let cents = t.amount.cents();
+        let (party, account) = if cents < 0 { ("Cdtr", "CdtrAcct") } else { ("Dbtr", "DbtrAcct") };
+        let _ = write!(
+            xml,
+            "<Ntry><Amt Ccy=\"EUR\">{}</Amt><CdtDbtInd>{}</CdtDbtInd><Sts><Cd>{status}</Cd></Sts><BookgDt><Dt>{}</Dt></BookgDt>",
+            amount(cents),
+            side(cents),
+            t.booking_date
+        );
+        if let Some(value) = t.value_date {
+            let _ = write!(xml, "<ValDt><Dt>{value}</Dt></ValDt>");
+        }
+        xml.push_str("<NtryDtls><TxDtls>");
+        if t.end_to_end_id.is_some() || t.mandate_ref.is_some() {
+            xml.push_str("<Refs>");
+            if let Some(e2e) = &t.end_to_end_id {
+                let _ = write!(xml, "<EndToEndId>{}</EndToEndId>", esc(e2e));
+            }
+            if let Some(mandate) = &t.mandate_ref {
+                let _ = write!(xml, "<MndtId>{}</MndtId>", esc(mandate));
+            }
+            xml.push_str("</Refs>");
+        }
+        xml.push_str("<RltdPties>");
+        if let Some(name) = &t.counterparty_name {
+            let _ = write!(xml, "<{party}><Pty><Nm>{}</Nm>", esc(name));
+            if let Some(creditor) = t.creditor_id.as_ref().filter(|_| cents < 0) {
+                let _ = write!(xml, "<Id><PrvtId><Othr><Id>{}</Id></Othr></PrvtId></Id>", esc(creditor));
+            }
+            let _ = write!(xml, "</Pty></{party}>");
+        }
+        if let Some(iban) = &t.counterparty_iban {
+            let _ = write!(xml, "<{account}><Id><IBAN>{}</IBAN></Id></{account}>", esc(iban));
+        }
+        xml.push_str("</RltdPties>");
+        if let Some(remittance) = &t.remittance {
+            let _ = write!(xml, "<RmtInf><Ustrd>{}</Ustrd></RmtInf>", esc(remittance));
+        }
+        xml.push_str("</TxDtls></NtryDtls>");
+        if let Some(info) = &t.entry_info {
+            let _ = write!(xml, "<AddtlNtryInf>{}</AddtlNtryInf>", esc(info));
+        }
+        xml.push_str("</Ntry>");
+    }
+    xml.push_str("</Rpt></BkToCstmrAcctRpt></Document>\n");
+    xml.into_bytes()
+}
+
+/// An invented black-and-white mosaic as a PNG, the shape of a photoTAN picture.
+fn mosaic_png(today: NaiveDate) -> Vec<u8> {
+    let mut rng = Lcg(u64::from(today.ordinal()));
+    let size = 29;
+    let image = image::GrayImage::from_fn(size, size, |x, y| {
+        // Three finder squares in the corners, noise elsewhere.
+        let finder = |fx: u32, fy: u32| {
+            let (dx, dy) = (x.wrapping_sub(fx), y.wrapping_sub(fy));
+            (dx < 7 && dy < 7)
+                .then(|| dx == 0 || dx == 6 || dy == 0 || dy == 6 || (2..=4).contains(&dx) && (2..=4).contains(&dy))
+        };
+        let dark = finder(0, 0)
+            .or_else(|| finder(size - 7, 0))
+            .or_else(|| finder(0, size - 7))
+            .unwrap_or_else(|| rng.next().is_multiple_of(2));
+        image::Luma([if dark { 0 } else { 255 }])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).expect("an image in memory encodes");
+    png.into_inner()
 }
 
 #[cfg(test)]

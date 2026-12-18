@@ -122,8 +122,9 @@ fn books(a: &Analysis, name: &str) -> bool {
 
 // ------------------------------------------------------------------ detection on the demo data
 
-/// The demo household yields exactly the series its story tells. ARAL fill-ups are too rare in the
-/// last 90 days for a group, so fuel shows as the Shell group; one-off spending forms no series.
+/// The demo household yields exactly the series its story tells. Fuel shows as two groups: Shell
+/// twice a month, ARAL every other month (an everyday chain in half the months); one-off spending
+/// forms no series.
 #[test]
 fn demo_yields_the_expected_series() {
     let (store, checking, card) = demo();
@@ -140,6 +141,7 @@ fn demo_yields_the_expected_series() {
         ("REWE Markt", card, Cadence::Monthly, None, Section::Review),
         ("EDEKA Center", card, Cadence::Monthly, None, Section::Review),
         ("Shell Station", card, Cadence::Monthly, None, Section::Review),
+        ("ARAL Station", card, Cadence::Monthly, None, Section::Review),
         ("FitX Deutschland", checking, Cadence::Monthly, Some(-3_490), Section::Ended),
     ];
     let mut names: Vec<&str> = a.series.iter().map(|s| s.name.as_str()).collect();
@@ -161,7 +163,7 @@ fn demo_yields_the_expected_series() {
     }
     assert!(series(&a, "Muster Software").detected.certain, "the salary raise keeps it certain");
 
-    let one_offs = ["Buchhandlung", "DB Vertrieb", "Apotheke", "Restaurant", "AMAZON", "ARAL"];
+    let one_offs = ["Buchhandlung", "DB Vertrieb", "Apotheke", "Restaurant", "AMAZON"];
     for t in store.transactions(None).unwrap() {
         let party = format!(
             "{} {}",

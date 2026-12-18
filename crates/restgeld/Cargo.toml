@@ -15,6 +15,7 @@ path = "src/main.rs"
 restgeld-core.workspace = true
 restgeld-store.workspace = true
 restgeld-camt.workspace = true
+restgeld-fints.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 anyhow.workspace = true
@@ -24,12 +25,22 @@ rust-i18n.workspace = true
 log.workspace = true
 env_logger.workspace = true
 chrono.workspace = true
+# Pictures of photoTAN and QR codes, enlarged by whole factors so they stay sharp; the same
+# version and formats GPUI already decodes with.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+
+[features]
+# The detailed error log for development (add-fints-sync, design D11): never in a release.
+# `cargo run -p restgeld --features debug-log`
+debug-log = ["restgeld-fints/debug-log"]
 
 [build-dependencies]
 embed-resource.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The passphrase prompt of examples/check_import.rs --db, without echo.
+rpassword = "7"
 gpui = { workspace = true, features = ["test-support"] }
 
 [lints]

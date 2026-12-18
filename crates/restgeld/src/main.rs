@@ -2,7 +2,7 @@
 // No console window next to the app on Windows; debug builds keep it for the log (design D13).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
 use anyhow::{Context as _, bail};
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
@@ -10,6 +10,7 @@ use gpui_platform::application;
 use restgeld::{
     app::{AppEnv, RestgeldApp, requested_decorations},
     assets,
+    banking::BankService,
     i18n::Language,
     settings::SettingsFile,
     theme::ThemeId,
@@ -56,15 +57,19 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> anyhow::Result<Args> {
 }
 
 /// A fresh temporary folder with an unencrypted database full of example data (`--demo`), named
-/// in the language the app will start in.
-fn demo_dir() -> anyhow::Result<PathBuf> {
+/// in the language the app will start in, and the invented banks it is connected to. The demo
+/// never talks to a real bank.
+fn demo_dir() -> anyhow::Result<(PathBuf, Arc<dyn BankService>)> {
     let dir = std::env::temp_dir().join(format!("restgeld-demo-{}", std::process::id()));
     let mut store = restgeld_store::Store::create(&dir, None).context("cannot create the demo database")?;
     let language = Language::from_env(|k| std::env::var(k).ok());
-    restgeld::demo::seed_in(&mut store, chrono::Local::now().date_naive(), language)
-        .context("cannot fill the demo database")?;
+    let today = chrono::Local::now().date_naive();
+    restgeld::demo::seed_in(&mut store, today, language).context("cannot fill the demo database")?;
+    restgeld::demo::seed_bank(&mut store).context("cannot connect the demo bank")?;
+    let banks = restgeld::demo::bank_service(&store, today, restgeld::motion::DEMO_BANK_ANSWER)
+        .context("cannot set up the demo bank")?;
     eprintln!("restgeld: demo data in {}", dir.display());
-    Ok(dir)
+    Ok((dir, Arc::new(banks)))
 }
 
 /// GNOME/GTK's "enable-animations" switch; other desktops have no common signal yet (design D8).
@@ -85,10 +90,13 @@ fn desktop_prefers_reduced_motion() -> bool {
 }
 
 fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    restgeld::logging::init();
     let mut args = parse_args(std::env::args().skip(1))?;
+    let mut demo_banks = None;
     if args.demo {
-        args.data_dir = Some(demo_dir()?);
+        let (dir, banks) = demo_dir()?;
+        args.data_dir = Some(dir);
+        demo_banks = Some(banks);
     }
     let data_dir = paths::resolve_data_dir(args.data_dir.as_deref(), std::env::var_os(paths::DATA_DIR_ENV))
         .context("cannot determine a data directory; pass --data-dir")?;
@@ -102,6 +110,9 @@ fn main() -> anyhow::Result<()> {
     let mut env = AppEnv::load(data_dir.clone(), settings_file, loaded.settings)
         .with_context(|| format!("cannot open the database in {}", data_dir.display()))?;
     env.settings_set_aside = loaded.set_aside;
+    if let Some(banks) = demo_banks {
+        env.banking = banks;
+    }
     let reduce_motion = desktop_prefers_reduced_motion();
     // Set when the window cannot open (app-shell: Window cannot open); main then fails with it.
     let window_error: Rc<RefCell<Option<anyhow::Error>>> = Rc::default();

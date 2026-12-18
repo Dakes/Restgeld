@@ -6,8 +6,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     App, Bounds, DispatchPhase, Div, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, ScrollHandle, Stateful, UniformList, UniformListScrollHandle, Window, canvas, div, fill,
-    point, prelude::*, px, size,
+    MouseUpEvent, Pixels, ScrollEvent, ScrollHandle, Stateful, UniformList, UniformListScrollHandle, Window, canvas,
+    div, fill, point, prelude::*, px, size,
 };
 
 use crate::theme::Theme;
@@ -63,13 +63,7 @@ impl ScrollArea {
     /// GPUI hands the wheel to every scroll area under the pointer, so the page would run off
     /// with the list.
     pub fn track_nested(&self, content: Stateful<Div>) -> Stateful<Div> {
-        let probe = self.handle.clone();
-        // Runs after the list's own scrolling: GPUI calls an element's `on_scroll` listener last.
-        self.track(content).on_scroll(move |_, _, cx| {
-            if probe.max_offset().y > px(0.) {
-                cx.stop_propagation();
-            }
-        })
+        self.track(content).on_scroll(self.keep_wheel())
     }
 
     /// Attaches a `uniform_list` made by [`ScrollArea::uniform_list`].
@@ -77,6 +71,23 @@ impl ScrollArea {
         match &self.list {
             Some(handle) => list.track_scroll(handle),
             None => list,
+        }
+    }
+
+    /// [`ScrollArea::track_list`] for a list inside a scrolling dialog, as
+    /// [`ScrollArea::track_nested`].
+    pub fn track_list_nested(&self, list: UniformList) -> UniformList {
+        self.track_list(list).on_scroll(self.keep_wheel())
+    }
+
+    /// Stops the wheel at this area while it can scroll at all.
+    fn keep_wheel(&self) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
+        let probe = self.handle.clone();
+        // Runs after the list's own scrolling: GPUI calls an element's `on_scroll` listener last.
+        move |_, _, cx| {
+            if probe.max_offset().y > px(0.) {
+                cx.stop_propagation();
+            }
         }
     }
 
