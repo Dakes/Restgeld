@@ -12,4 +12,5 @@
 
 ## 3. Live check
 
-- [ ] 3.1 The maintainer runs `check_import` on the fetched data: the card group of 9 purchases at 9 shops is gone, the supermarket group stays, and the shops of the card are series of their own only where they recur
+- [x] 3.1 The maintainer runs `check_import` on the fetched data: the card group of 9 purchases at 9 shops is gone, the supermarket group stays, and the shops of the card are series of their own only where they recur
+  - 2026-12-18: no group or series spans shops of the card any more; the supermarket group of girocard debits and the discounter's group each stay one group (one brand among their ultimate creditors).

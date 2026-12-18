@@ -135,7 +135,7 @@ A user series SHALL use the anchor of its bookings. With "Auto" its rhythm SHALL
 - **THEN** it expects 50.01 EUR (the 2025 booking is older than 12 months)
 
 ### Requirement: Spending groups
-A debit candidate that is not a fixed series and is a habit SHALL become a spending group with a rate per week (per month if it averages less than one debit per week in the last 90 days). Habit: over the last 6 months (at least 3 since the first purchase) purchases in at least 2/3 of them and on average at least 2 per month with purchases, 1 for everyday chains (supermarkets, drugstores, fuel).
+A debit candidate that is not a fixed series and is a habit SHALL become a spending group with a rate per week (per month if it averages less than one debit per week in the last 90 days). Habit: over the last 6 months (at least 3 since the first purchase) purchases in at least half of them and on average at least 1.5 per month with purchases, 1 for everyday chains (supermarkets, drugstores, fuel).
 
 #### Scenario: Weekly supermarket
 - **WHEN** a supermarket chain has 1 to 2 purchases per week totalling between 55 and 95 EUR per week
@@ -149,6 +149,14 @@ A debit candidate that is not a fixed series and is a habit SHALL become a spend
 - **WHEN** Netto had 1, 0, 1, 0, 1 and 1 purchases in the last six months
 - **THEN** it is a monthly spending group
 
+#### Scenario: Supermarket in half the months
+- **WHEN** PENNY had purchases in three of the last six months and none in the other three
+- **THEN** it is a monthly spending group; with purchases in only two of them it is none
+
+#### Scenario: Bakery now and then
+- **WHEN** a bakery had two, one and two purchases in three of the last six months
+- **THEN** it is a monthly spending group
+
 ### Requirement: Group estimates
 A spending group's average and cautious amount SHALL be the mean and the 80th percentile of its period sums over the last 26 weeks or 6 months; the cautious amount SHALL never be below the mean, the optimistic (20th percentile) never above it. A group's confidence SHALL weigh its key like a name key.
 
@@ -157,11 +165,19 @@ A spending group's average and cautious amount SHALL be the mean and the 80th pe
 - **THEN** the cautious estimate equals the mean of 57.33 EUR, not the 80th percentile of 25 EUR
 
 ### Requirement: Single-use mandates
-When a creditor uses a new mandate reference for at least 4/5 of its bookings (at least 3), the mandate SHALL not be part of the key: the creditor ID alone SHALL be the key, or creditor ID and merchant for payment processors.
+When a creditor uses a new mandate reference for at least 4/5 of its bookings (at least 3), the mandate SHALL not be part of the key: the creditor ID alone SHALL be the key, or creditor ID and merchant when the creditor collects for others. A creditor collects for others when it is a payment processor, or when its bookings name ultimate creditors of at least two different brands (the first word of the normalised name), as a card issuer does.
 
 #### Scenario: Girocard at EDEKA
 - **WHEN** EDEKA girocard debits carry one creditor ID, a new mandate each time, and the export switches from "EDEKA Markt" to a network operator with EDEKA as ultimate creditor
 - **THEN** all of them form one spending group
+
+#### Scenario: Debit card of the bank
+- **WHEN** a card issuer debits each card purchase with its own creditor ID, a new mandate and the shop as ultimate creditor, at NETTO, REWE, Aral and a bookshop over six months
+- **THEN** no series holds purchases of two different shops
+
+#### Scenario: One chain, several branches
+- **WHEN** a drugstore chain debits with one creditor ID and new mandates, and the ultimate creditor names the branch ("dm-drogerie markt Musterstadt", "dm-drogerie markt Nordstadt")
+- **THEN** the purchases of all branches form one spending group
 
 ### Requirement: Confidence
 Every series SHALL have a confidence from 0 to 100 reflecting key strength, regularity of dates, stability of amounts and number of occurrences. Only series meeting the certain rule SHALL have 100.
@@ -233,7 +249,7 @@ A purchase of a spending group above 5 times the group's median purchase SHALL b
 - **THEN** that purchase is not part of the group and the monthly estimate stays at the usual level
 
 ### Requirement: Ended series
-A series whose last occurrence is more than two cadence periods plus tolerance before the data date SHALL be marked ended and SHALL stop counting. A new matching transaction SHALL reactivate it. A series the user restored from ended SHALL not be ended again until a new occurrence arrives and ends anew.
+A series whose last occurrence is more than two cadence periods plus tolerance before the data date (three for a spending group, which may skip months) SHALL be marked ended and SHALL stop counting. A new matching transaction SHALL reactivate it. A series the user restored from ended SHALL not be ended again until a new occurrence arrives and ends anew.
 
 #### Scenario: Cancelled subscription
 - **WHEN** a monthly subscription last charged in August and the data date is in December
@@ -242,6 +258,10 @@ A series whose last occurrence is more than two cadence periods plus tolerance b
 #### Scenario: Restored ended series
 - **WHEN** the user restores an ended quarterly series whose payer skipped two quarters
 - **THEN** it counts again with its next occurrence on the next anchor day after the data date, and the next detection run does not end it
+
+#### Scenario: Pause at the supermarket
+- **WHEN** a monthly group's last purchase was on 14 August
+- **THEN** it still counts on 30 October and is ended on 25 November
 
 ### Requirement: Re-detection keeps decisions
 Detection SHALL run after every import. Confirmations, rejections, edits, estimate choices and merges SHALL be kept; new transactions SHALL join their existing series; a rejected key SHALL not be suggested again unless the user restores it.
