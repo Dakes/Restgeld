@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-19
+
 ### Added
 
 - A failed import offers "Report the problem on GitHub": it opens a new issue with a short
