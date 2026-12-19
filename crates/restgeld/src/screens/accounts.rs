@@ -323,6 +323,16 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
                 .child(t!("import.transfers", n = app.import.transfers_linked).to_string()),
         );
     }
+    // statement-import: Problem report. Only a click sends the report, to GitHub in the browser.
+    if let Some(report) = app.import.report().filter(|_| !app.import.running) {
+        let url = crate::import::report::issue_url(&report);
+        results = results.child(div().flex().child(ghost(
+            &t,
+            "import-report".into(),
+            t!("import.report").to_string(),
+            Box::new(move |_, _, cx| cx.open_url(&url)),
+        )));
+    }
 
     let banks = super::banks::section(app, cx).mt(px(22.));
 

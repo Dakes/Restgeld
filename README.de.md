@@ -114,8 +114,8 @@ nimmt alles, was die Bank aufbewahrt, je nach Bank drei Monate bis einige Jahre.
 passwortverschlüsselten Datenbank kann restgeld die PIN merken und beim Start abrufen.
 
 Du kannst weiterhin den CAMT.052- oder CAMT.053-Export aus dem Online-Banking (eine ZIP oder
-mehrere XML-Dateien) ins Fenster ziehen, etwa für ältere Jahre. Überlappende Exporte und Abrufe
-werden entdoppelt. Umbuchungen zwischen deinen eigenen Konten und die monatliche
+mehrere XML-Dateien; manche Banken nennen ihn nur „XML“) ins Fenster ziehen, etwa für ältere
+Jahre. Überlappende Exporte und Abrufe werden entdoppelt. Umbuchungen zwischen deinen eigenen Konten und die monatliche
 Kreditkartenabrechnung werden erkannt, damit nichts doppelt zählt.
 
 ### Sechs Farbschemata, Deutsch und Englisch
@@ -247,10 +247,12 @@ Alles andere, vor allem jede andere Bank, ist ungetestet. Klappt es mit deiner B
 bitte ein Issue und häng das kopierte Fehlerprotokoll an; es enthält keine persönlichen Daten.
 
 **Export-Dateien:** restgeld liest die ISO-20022-Formate CAMT.052 und CAMT.053, die das
-Online-Banking deutscher Banken als Export anbietet. Getestet sind sie bisher nur mit Exporten der
-GLS Bank. CAMT ist ein Standard, daher sollten Exporte anderer Banken ebenso funktionieren; klappt
-es mit deiner Bank nicht, eröffne bitte ein Issue (beschreib das Problem, häng nie einen echten
-Kontoauszug an).
+Online-Banking deutscher Banken als Export anbietet; manche Banken nennen das nur „XML“. Getestet
+sind sie bisher mit Exporten der GLS Bank und von Vivid Business. CAMT ist ein Standard, daher
+sollten Exporte anderer Banken ebenso funktionieren. Exporte als MT940, CSV oder PDF liest
+restgeld nicht. Eine Datei, die restgeld nicht lesen kann, bekommt eine Zeile mit dem Grund, und
+ein Link unter dem Importergebnis öffnet ein GitHub-Issue mit einem kurzen Bericht: nur die Art
+jedes Fehlers, keine Dateinamen, Konten oder Beträge. Häng bitte nie einen echten Kontoauszug an.
 
 restgeld funktioniert mit jeder Währung: Du wählst deine beim ersten Start und kannst sie in den
 Einstellungen ändern. Beträge erscheinen mit ihrem Symbol und ihren Nachkommastellen und werden

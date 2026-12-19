@@ -4,6 +4,7 @@ description = "How much money is free to spend: balance forecast from your bank 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
@@ -42,6 +43,8 @@ tempfile.workspace = true
 # The passphrase prompt of examples/check_import.rs --db, without echo.
 rpassword = "7"
 gpui = { workspace = true, features = ["test-support"] }
+# Builds the ZIP exports of the import tests; restgeld-camt reads them with the same crate.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

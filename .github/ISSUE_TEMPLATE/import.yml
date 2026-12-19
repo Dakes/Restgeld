@@ -1,0 +1,44 @@
+name: Import problem
+description: An export file that restgeld does not read, or reads wrong
+title: "Import: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please **never attach a real statement or a screenshot with account
+        data**: names, IBANs, amounts and texts stay with you. The report below comes from
+        restgeld and holds only the kind of each error.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report from restgeld
+      description: Filled in by the link under the import result. You can also type it.
+      render: text
+    validations:
+      required: false
+  - type: input
+    id: bank
+    attributes:
+      label: Bank
+      placeholder: e.g. GLS Bank, Vivid Business
+    validations:
+      required: true
+  - type: input
+    id: format
+    attributes:
+      label: Export format chosen in online banking
+      placeholder: e.g. CAMT.053, XML, MT940, CSV
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did and what restgeld showed.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I attached no real statement and no screenshot with account data.
+          required: true

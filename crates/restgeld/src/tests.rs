@@ -545,6 +545,86 @@ fn import_asks_for_a_new_account_then_stores_everything(cx: &mut TestAppContext)
     assert!(view.read_with(&cx, |a, _| a.import.asking.is_none()));
 }
 
+/// Writes a ZIP with these entries next to the fixture's data and returns its path.
+fn zip_file(f: &Fixture, name: &str, entries: &[(&str, &[u8])]) -> std::path::PathBuf {
+    use std::io::Write as _;
+    let path = f.data_dir.parent().unwrap().join(name);
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (entry, data) in entries {
+        zip.start_file(*entry, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+    path
+}
+
+// statement-import: Accepted inputs / ZIP without XML; Import result / Nothing read;
+// Problem report / Link after a failed file, No personal data in the report
+#[gpui::test]
+fn zip_without_statements_gets_a_line_and_the_report_link(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let f = Fixture::with_plain_db();
+    let mt940 = std::fs::read(fixture("invented.sta")).unwrap();
+    let entries: Vec<(String, &[u8])> = (1..=12).map(|m| (format!("2026-{m:02}.mt940"), mt940.as_slice())).collect();
+    let entries: Vec<(&str, &[u8])> = entries.iter().map(|(name, data)| (name.as_str(), *data)).collect();
+    let path = zip_file(&f, "DE00123456780000000001_Erika_Mustermann.zip", &entries);
+    let (view, mut cx) = f.open(cx);
+    cx.simulate_keystrokes("ctrl-5");
+    cx.executor().allow_parking();
+    view.update(&mut cx, |a, cx| a.import_paths(vec![path], cx));
+    cx.run_until_parked();
+
+    let rows = view.read_with(&cx, |a, _| a.import.rows.clone());
+    assert_eq!(rows.len(), 1, "a line although nothing was read");
+    assert_eq!(rows[0].name, "DE00123456780000000001_Erika_Mustermann.zip");
+    assert_eq!(
+        rows[0].errors,
+        [
+            "Kein Kontoauszug darin, den restgeld lesen kann. Übersprungen: 12 × .mt940.",
+            "restgeld kann MT940 nicht lesen. Wähle beim Export CAMT, bei manchen Banken heißt das nur „XML“.",
+        ]
+    );
+    assert!(cx.debug_bounds("result-0").is_some());
+    click(&mut cx, "import-report");
+    let url = cx.opened_url().expect("the link opens the issue form");
+    let form = "https://github.com/Dakes/Restgeld/issues/new?template=import.yml&report=";
+    assert!(url.starts_with(form), "{url}");
+    assert!(
+        url.ends_with(
+            "ZIP%20archive%3A%20no%20statement%2C%2012%20entries%20skipped%20%2812%20%C3%97%20.mt940%2C%20MT940%29"
+        ),
+        "{url}"
+    );
+    for private in ["DE00", "Erika", "Mustermann"] {
+        assert!(!url.contains(private), "{private} in {url}");
+    }
+}
+
+// statement-import: Supported formats / Loose MT940 file; Problem report / Successful import
+#[gpui::test]
+fn loose_mt940_file_is_named_and_a_good_import_offers_no_report(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let f = Fixture::with_plain_db();
+    let (view, mut cx) = f.open(cx);
+    cx.simulate_keystrokes("ctrl-5");
+    import_gls(&view, &mut cx);
+    click(&mut cx, "new-account-ok");
+    assert!(view.read_with(&cx, |a, _| a.import.report()).is_none());
+    assert!(cx.debug_bounds("import-report").is_none(), "no link after a good import");
+
+    cx.executor().allow_parking();
+    view.update(&mut cx, |a, cx| a.import_paths(vec![fixture("invented.sta")], cx));
+    cx.run_until_parked();
+    let row = view.read_with(&cx, |a, _| a.import.rows[0].clone());
+    assert_eq!(
+        row.errors,
+        [
+            "invented.sta: restgeld kann MT940 nicht lesen. Wähle beim Export CAMT, bei manchen Banken heißt das nur „XML“."
+        ]
+    );
+    assert!(cx.debug_bounds("import-report").is_some());
+}
+
 #[gpui::test]
 fn new_account_name_follows_kind_and_numbers_duplicates(cx: &mut TestAppContext) {
     let _lock = crate::i18n::locale_lock();

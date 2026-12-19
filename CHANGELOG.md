@@ -5,6 +5,23 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A failed import offers "Report the problem on GitHub": it opens a new issue with a short
+  report filled in, which holds only the kind of each error, never file names, accounts or
+  amounts.
+
+### Changed
+
+- The import area and the hints say that restgeld takes CAMT exports, which some banks just call
+  "XML".
+
+### Fixed
+
+- A ZIP without statements (for example only MT940 files) gave no result at all; now it gets a
+  line that says what it held. MT940 and PDF files are recognised and named, with the advice to
+  export CAMT instead.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added

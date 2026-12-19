@@ -1,7 +1,7 @@
 //! Error messages for the user, in the UI language. The library's own text (English) follows in
 //! parentheses only where it names the cause.
 
-use restgeld_camt::CamtError;
+use restgeld_camt::{CamtError, InputError, OtherFormat};
 use restgeld_fints::BankError;
 use restgeld_store::StoreError;
 use rust_i18n::t;
@@ -44,12 +44,42 @@ pub fn camt_error(e: &CamtError) -> String {
         CamtError::MixedCurrency { account, amount } => {
             t!("error.camt.mixed_currency", account = account, amount = amount).into_owned()
         }
+        CamtError::OtherFormat(format) => other_format(*format),
     }
 }
 
-/// A selected file or archive entry that could not be opened at all.
-pub fn unreadable_file(detail: &str) -> String {
-    t!("error.file.unreadable", detail = detail).into_owned()
+/// A format restgeld does not read, with what to export instead.
+fn other_format(format: OtherFormat) -> String {
+    match format {
+        OtherFormat::Mt940 => t!("error.camt.mt940").into_owned(),
+        OtherFormat::Pdf => t!("error.camt.pdf").into_owned(),
+    }
+}
+
+/// Why a selected file gave no statement: a line for the error, and one for each format
+/// recognised among the skipped entries of an archive.
+pub fn input_error(e: &InputError) -> Vec<String> {
+    match e {
+        InputError::Unreadable { message, .. } => vec![t!("error.file.unreadable", detail = message).into_owned()],
+        InputError::TooLarge { limit_mib } => vec![t!("error.file.too_large", n = limit_mib).into_owned()],
+        InputError::BrokenArchive(detail) => vec![t!("error.file.broken_zip", detail = detail).into_owned()],
+        InputError::NoStatements(skipped) if skipped.by_extension.is_empty() => {
+            vec![t!("error.file.empty_zip").into_owned()]
+        }
+        InputError::NoStatements(skipped) => {
+            let entries: Vec<String> = skipped
+                .by_extension
+                .iter()
+                .map(|(ext, n)| match ext.as_str() {
+                    "" => t!("error.file.skipped_no_extension", n = n).into_owned(),
+                    ext => t!("error.file.skipped", n = n, ext = ext).into_owned(),
+                })
+                .collect();
+            let mut lines = vec![t!("error.file.no_statements", skipped = entries.join(", ")).into_owned()];
+            lines.extend(skipped.formats.iter().map(|format| other_format(*format)));
+            lines
+        }
+    }
 }
 
 /// Why a connect or a fetch failed, in plain words, saying whether trying again makes sense
@@ -129,7 +159,37 @@ mod tests {
             "Not a supported statement format (pain.001)."
         );
         assert_eq!(store_error(&StoreError::WrongPassphrase), "Wrong password");
-        assert_eq!(unreadable_file("denied"), "Cannot read the file (denied).");
+        let denied = InputError::Unreadable { kind: std::io::ErrorKind::PermissionDenied, message: "denied".into() };
+        assert_eq!(input_error(&denied), ["Cannot read the file (denied)."]);
+        Language::De.activate();
+    }
+
+    // statement-import: Accepted inputs / ZIP without XML, Empty ZIP; Supported formats / ZIP of MT940 files
+    #[test]
+    fn archive_without_statements_says_what_it_held() {
+        let _lock = crate::i18n::locale_lock();
+        let skipped = restgeld_camt::Skipped {
+            by_extension: vec![("mt940".into(), 12), (String::new(), 1)],
+            formats: vec![OtherFormat::Mt940],
+        };
+        Language::De.activate();
+        assert_eq!(
+            input_error(&InputError::NoStatements(skipped.clone())),
+            [
+                "Kein Kontoauszug darin, den restgeld lesen kann. Übersprungen: 12 × .mt940, 1 × ohne Endung.",
+                "restgeld kann MT940 nicht lesen. Wähle beim Export CAMT, bei manchen Banken heißt das nur „XML“.",
+            ]
+        );
+        assert_eq!(input_error(&InputError::NoStatements(restgeld_camt::Skipped::default())), ["Das ZIP ist leer."]);
+        Language::En.activate();
+        assert_eq!(
+            input_error(&InputError::NoStatements(skipped))[0],
+            "No statement in it that restgeld can read. Skipped: 12 × .mt940, 1 × no extension."
+        );
+        assert_eq!(
+            camt_error(&CamtError::OtherFormat(OtherFormat::Pdf)),
+            "restgeld can't read PDF statements. Choose CAMT when exporting; some banks just call it “XML”."
+        );
         Language::De.activate();
     }
 

@@ -108,9 +108,9 @@ keeps, from three months to a few years depending on the bank. With a password-e
 restgeld can remember the PIN and fetch at start.
 
 You can still drop the CAMT.052 or CAMT.053 export from your online banking (a ZIP or several XML
-files) onto the window, for example for older years. Overlapping exports and fetches are
-deduplicated. Transfers between your own accounts and the monthly credit card settlement are
-recognised, so nothing counts twice.
+files; some banks just call it "XML") onto the window, for example for older years. Overlapping
+exports and fetches are deduplicated. Transfers between your own accounts and the monthly credit
+card settlement are recognised, so nothing counts twice.
 
 ### Six themes, German and English
 
@@ -233,9 +233,12 @@ Everything else, above all every other bank, is untested. If your bank does not 
 an issue and attach the copied error log; it holds no personal data.
 
 **Export files:** restgeld reads the ISO 20022 statement formats CAMT.052 and CAMT.053 that German
-online banking offers as an export. So far they have only been tested with exports from GLS Bank.
-CAMT is a standard, so exports from other banks should work as well; if yours does not, please
-open an issue (describe the problem, never attach a real statement).
+online banking offers as an export; some banks just call it "XML". So far they have been tested
+with exports from GLS Bank and Vivid Business. CAMT is a standard, so exports from other banks
+should work as well. MT940, CSV and PDF exports are not read. A file restgeld cannot read gets a
+line saying why, and a link under the import result opens a GitHub issue with a short report
+filled in: only the kind of each error, no file names, accounts or amounts. Please never attach a
+real statement.
 
 restgeld works in any currency: you pick yours on first start and can change it in the settings.
 Amounts are shown with its symbol and decimals and never converted; a file in another currency is
