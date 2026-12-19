@@ -25,6 +25,13 @@ use crate::{
     ui,
 };
 
+/// The app's name wherever a user sees it (app-shell: App name).
+pub const APP_NAME: &str = "Restgeld";
+
+/// The window's app ID, which launchers match with the desktop entry's `StartupWMClass`. It
+/// stays lower case like the binary, the icon and the data folders.
+pub const APP_ID: &str = "restgeld";
+
 /// Content stops growing at this width so lines stay readable on very large screens.
 pub const MAX_CONTENT_WIDTH: f32 = 1680.;
 
@@ -1065,7 +1072,7 @@ impl Render for RestgeldApp {
             .font_family(FONT_FAMILY)
             .text_size(px(15.))
             .text_color(t.ink)
-            .when(self.draws_title_bar(window), |d| d.child(ui::title_bar(&t, "restgeld", window)))
+            .when(self.draws_title_bar(window), |d| d.child(ui::title_bar(&t, APP_NAME, window)))
             .child(
                 div().flex().flex_1().min_h_0().child(self.rail(cx)).child(
                     div()

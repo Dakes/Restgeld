@@ -19,7 +19,7 @@ impl ThemeId {
     pub const ALL: [ThemeId; 6] =
         [Self::RgLight, Self::RgDark, Self::CtpLatte, Self::CtpFrappe, Self::CtpMacchiato, Self::CtpMocha];
 
-    /// Display name in the current language ("restgeld Hell" (de) / "restgeld Light" (en)); the
+    /// Display name in the current language ("Restgeld Hell" (de) / "Restgeld Light" (en)); the
     /// Catppuccin flavours are proper names and stay as they are.
     pub fn name(self) -> std::borrow::Cow<'static, str> {
         match self {

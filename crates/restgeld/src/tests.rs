@@ -545,6 +545,25 @@ fn import_asks_for_a_new_account_then_stores_everything(cx: &mut TestAppContext)
     assert!(view.read_with(&cx, |a, _| a.import.asking.is_none()));
 }
 
+// app-shell: App name / Start menu, Window and texts
+#[test]
+fn desktop_entry_window_and_texts_say_restgeld_capitalized() {
+    let _lock = crate::i18n::locale_lock();
+    let entry = include_str!("../../../packaging/restgeld.desktop");
+    let value = |key: &str| entry.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('='));
+    assert_eq!(crate::app::APP_NAME, "Restgeld");
+    assert_eq!(value("Name"), Some(crate::app::APP_NAME));
+    // Lower case, so launchers keep matching the window and existing installs keep their icon.
+    assert_eq!(value("StartupWMClass"), Some(crate::app::APP_ID));
+    assert_eq!((crate::app::APP_ID, value("Icon"), value("Exec")), ("restgeld", Some("restgeld"), Some("restgeld")));
+    Language::De.activate();
+    assert_eq!(rust_i18n::t!("welcome.title"), "Willkommen bei Restgeld");
+    assert_eq!(ThemeId::RgDark.name(), "Restgeld Dunkel");
+    Language::En.activate();
+    assert_eq!(ThemeId::RgLight.name(), "Restgeld Light");
+    Language::De.activate();
+}
+
 /// Writes a ZIP with these entries next to the fixture's data and returns its path.
 fn zip_file(f: &Fixture, name: &str, entries: &[(&str, &[u8])]) -> std::path::PathBuf {
     use std::io::Write as _;
@@ -580,8 +599,8 @@ fn zip_without_statements_gets_a_line_and_the_report_link(cx: &mut TestAppContex
     assert_eq!(
         rows[0].errors,
         [
-            "Kein Kontoauszug darin, den restgeld lesen kann. Übersprungen: 12 × .mt940.",
-            "restgeld kann MT940 nicht lesen. Wähle beim Export CAMT, bei manchen Banken heißt das nur „XML“.",
+            "Kein Kontoauszug darin, den Restgeld lesen kann. Übersprungen: 12 × .mt940.",
+            "Restgeld kann MT940 nicht lesen. Wähle beim Export CAMT, bei manchen Banken heißt das nur „XML“.",
         ]
     );
     assert!(cx.debug_bounds("result-0").is_some());
@@ -619,7 +638,7 @@ fn loose_mt940_file_is_named_and_a_good_import_offers_no_report(cx: &mut TestApp
     assert_eq!(
         row.errors,
         [
-            "invented.sta: restgeld kann MT940 nicht lesen. Wähle beim Export CAMT, bei manchen Banken heißt das nur „XML“."
+            "invented.sta: Restgeld kann MT940 nicht lesen. Wähle beim Export CAMT, bei manchen Banken heißt das nur „XML“."
         ]
     );
     assert!(cx.debug_bounds("import-report").is_some());

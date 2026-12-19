@@ -15,6 +15,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - The import area and the hints say that restgeld takes CAMT exports, which some banks just call
   "XML".
+- The app is called "Restgeld" in the window title, the start menu and every text of the app,
+  the two own themes included. Data, settings and the launcher entry stay where they were.
 
 ### Fixed
 

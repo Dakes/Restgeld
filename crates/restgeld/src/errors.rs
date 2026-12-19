@@ -150,7 +150,7 @@ mod tests {
         Language::De.activate();
         assert_eq!(
             camt_error(&CamtError::UnknownCurrency("XAU".into())),
-            "Die Datei ist in XAU, diese Währung kennt restgeld nicht."
+            "Die Datei ist in XAU, diese Währung kennt Restgeld nicht."
         );
         assert_eq!(store_error(&StoreError::NotEncrypted), "Die Datenbank ist nicht verschlüsselt.");
         Language::En.activate();
@@ -176,19 +176,19 @@ mod tests {
         assert_eq!(
             input_error(&InputError::NoStatements(skipped.clone())),
             [
-                "Kein Kontoauszug darin, den restgeld lesen kann. Übersprungen: 12 × .mt940, 1 × ohne Endung.",
-                "restgeld kann MT940 nicht lesen. Wähle beim Export CAMT, bei manchen Banken heißt das nur „XML“.",
+                "Kein Kontoauszug darin, den Restgeld lesen kann. Übersprungen: 12 × .mt940, 1 × ohne Endung.",
+                "Restgeld kann MT940 nicht lesen. Wähle beim Export CAMT, bei manchen Banken heißt das nur „XML“.",
             ]
         );
         assert_eq!(input_error(&InputError::NoStatements(restgeld_camt::Skipped::default())), ["Das ZIP ist leer."]);
         Language::En.activate();
         assert_eq!(
             input_error(&InputError::NoStatements(skipped))[0],
-            "No statement in it that restgeld can read. Skipped: 12 × .mt940, 1 × no extension."
+            "No statement in it that Restgeld can read. Skipped: 12 × .mt940, 1 × no extension."
         );
         assert_eq!(
             camt_error(&CamtError::OtherFormat(OtherFormat::Pdf)),
-            "restgeld can't read PDF statements. Choose CAMT when exporting; some banks just call it “XML”."
+            "Restgeld can't read PDF statements. Choose CAMT when exporting; some banks just call it “XML”."
         );
         Language::De.activate();
     }

@@ -286,7 +286,7 @@ fn the_import_takes_only_the_chosen_currency(cx: &mut TestAppContext) {
     let errors = view.read_with(&cx, |a, _| a.import.rows[0].errors.clone());
     assert_eq!(
         errors,
-        ["CH00FRANC.xml: Die Datei ist in CHF, restgeld ist auf EUR eingestellt. Die Währung lässt sich in den \
+        ["CH00FRANC.xml: Die Datei ist in CHF, Restgeld ist auf EUR eingestellt. Die Währung lässt sich in den \
           Einstellungen ändern."]
     );
     assert!(view.read_with(&cx, |a, _| a.import.asking.is_none()), "nothing to ask: nothing is imported");
@@ -373,7 +373,7 @@ fn accounts_in_another_currency_count_nowhere_until_switched_back(cx: &mut TestA
     assert!(cx.debug_bounds(Box::leak(note.into_boxed_str())).is_some(), "the card says why");
     assert_eq!(
         t!("accounts.foreign", account = "EUR", setting = "CHF"),
-        "Dieses Konto ist in EUR, restgeld ist auf CHF eingestellt. Es zählt nirgends mit, bis du in den \
+        "Dieses Konto ist in EUR, Restgeld ist auf CHF eingestellt. Es zählt nirgends mit, bis du in den \
          Einstellungen wieder EUR wählst."
     );
 
