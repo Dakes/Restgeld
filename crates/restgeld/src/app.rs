@@ -35,6 +35,17 @@ pub const APP_ID: &str = "restgeld";
 /// Content stops growing at this width so lines stay readable on very large screens.
 pub const MAX_CONTENT_WIDTH: f32 = 1680.;
 
+/// Width of the navigation rail.
+pub const RAIL_WIDTH: f32 = 114.;
+
+/// Space left and right of the screen content.
+pub const MAIN_PAD_X: f32 = 36.;
+
+/// The width a screen's content gets in a window `viewport_width` px wide.
+pub fn content_width(viewport_width: f32) -> f32 {
+    (viewport_width - RAIL_WIDTH - 2. * MAIN_PAD_X).clamp(0., MAX_CONTENT_WIDTH)
+}
+
 /// Minimum password length (app-shell: First-run storage choice).
 pub const MIN_PASSWORD_LEN: usize = 8;
 
@@ -924,7 +935,7 @@ impl RestgeldApp {
                 })
         };
         let mut rail = div()
-            .w(px(114.))
+            .w(px(RAIL_WIDTH))
             .flex_none()
             .h_full()
             .bg(t.rail)
@@ -1085,7 +1096,7 @@ impl Render for RestgeldApp {
                                 .id("main")
                                 .size_full()
                                 .when(!fills_height, |d| self.main_scroll.track(d))
-                                .px(px(36.))
+                                .px(px(MAIN_PAD_X))
                                 .py(px(30.))
                                 .child(
                                     div()

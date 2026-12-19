@@ -1,7 +1,7 @@
 //! GPUI tests of the application shell (app-shell spec scenarios).
 
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
-use restgeld_core::Currency;
+use restgeld_core::{AccountKind, Currency};
 use restgeld_store::{DbState, Passphrase, Store};
 
 use crate::{
@@ -256,6 +256,30 @@ fn theme_swatch_click_changes_theme(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-6");
     click(&mut cx, "theme-CtpMocha");
     assert_eq!(view.read_with(&cx, |a, _| a.theme.id), ThemeId::CtpMocha);
+}
+
+// app-shell: App version / Version in the settings; Problem report from the settings / Report link
+#[gpui::test]
+fn settings_end_with_the_app_version_and_a_report_link(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let f = Fixture::with_plain_db();
+    let (_view, mut cx) = f.open(cx);
+    cx.simulate_keystrokes("ctrl-6");
+    cx.run_until_parked();
+    let version = cx.debug_bounds("app-version").expect("the version line is shown");
+    let forecast = cx.debug_bounds("forecast-advanced").expect("the last section is shown");
+    assert!(version.top() > forecast.bottom(), "below the last section");
+    let text = rust_i18n::t!("settings.version", version = env!("CARGO_PKG_VERSION"));
+    assert_eq!(text, format!("Restgeld {}", env!("CARGO_PKG_VERSION")));
+
+    // statement-import's report link needs an error; this one is always there. A tall window
+    // shows the end of the settings, so the click lands on the link.
+    cx.simulate_resize(gpui::size(gpui::px(1320.), gpui::px(3000.)));
+    click(&mut cx, "settings-report");
+    let url = cx.opened_url().expect("the link opens the issue form");
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let build = format!("Restgeld%20{}%20%28{os}%20{arch}%29", env!("CARGO_PKG_VERSION"));
+    assert_eq!(url, format!("https://github.com/Dakes/Restgeld/issues/new?template=problem.yml&version={build}"));
 }
 
 // ------------------------------------------------------------------ setup
@@ -842,6 +866,70 @@ fn card_alone_is_linked_once_the_checking_account_arrives(cx: &mut TestAppContex
     let checking = accounts.iter().find(|a| a.kind == AccountKind::Checking).unwrap();
     let card = accounts.iter().find(|a| a.kind == AccountKind::CreditCard).unwrap();
     assert_eq!(card.settlement_account, Some(checking.id), "the only checking account settles the card");
+}
+
+// accounts: Credit-card settlement linking (the choice stays inside the card with long names)
+#[gpui::test]
+fn settlement_choice_with_long_names_stays_inside_the_card(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let names = [
+        "Gemeinschaftskonto Erika und Max Mustermann",
+        "Haushaltskonto Musterstraße 12 in Beispielstadt",
+        "Rücklagen für Steuer und Versicherungen 2027",
+    ];
+    let f = Fixture::seeded(|s| {
+        for (i, name) in names.iter().enumerate() {
+            s.create_account(&restgeld_store::NewAccount {
+                identifier: format!("DE00GIRO{i}"),
+                name: (*name).into(),
+                kind: AccountKind::Checking,
+                settlement_account: None,
+                currency: Currency::EUR,
+            })
+            .unwrap();
+        }
+        s.create_account(&restgeld_store::NewAccount {
+            identifier: "DE00CARD".into(),
+            name: "Kreditkarte".into(),
+            kind: AccountKind::CreditCard,
+            settlement_account: None,
+            currency: Currency::EUR,
+        })
+        .unwrap();
+    });
+    let (view, mut cx) = f.open(cx);
+    cx.simulate_keystrokes("ctrl-5");
+    cx.run_until_parked();
+    let card =
+        view.read_with(&cx, |a, _| a.ledger.accounts.iter().find(|a| a.kind == AccountKind::CreditCard).unwrap().id);
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let bounds = cx.debug_bounds(leak(format!("account-card-{}", card.0))).expect("the card");
+    for selector in [format!("settle-{}", card.0), format!("settle-{}-2", card.0)] {
+        let inner = cx.debug_bounds(leak(selector.clone())).unwrap_or_else(|| panic!("{selector}"));
+        assert!(
+            inner.right() <= bounds.right(),
+            "{selector} ends at {:?}, the card at {:?}",
+            inner.right(),
+            bounds.right()
+        );
+    }
+    click(&mut cx, leak(format!("settle-{}-2", card.0)));
+    let settled = view.read_with(&cx, |a, _| a.ledger.account(card).unwrap().settlement_account);
+    let third = view.read_with(&cx, |a, _| a.ledger.accounts.iter().find(|a| a.name == names[2]).unwrap().id);
+    assert_eq!(settled, Some(third), "a wrapped segment still picks its account");
+
+    // accounts: Accounts screen (four cards where three fit stand 2 × 2, none stretched)
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
+    cx.run_until_parked();
+    let ids = view.read_with(&cx, |a, _| a.ledger.accounts.iter().map(|a| a.id.0).collect::<Vec<_>>());
+    let cards: Vec<_> = ids
+        .iter()
+        .map(|id| cx.debug_bounds(leak(format!("account-card-{id}"))).expect("every card is shown"))
+        .collect();
+    assert_eq!(cards.len(), 4);
+    assert_eq!((cards[0].top(), cards[0].left()), (cards[1].top(), cards[2].left()), "two rows of two");
+    assert!(cards[2].top() > cards[0].bottom());
+    assert!(cards.iter().all(|c| c.size.width == cards[0].size.width), "the last row is not stretched");
 }
 
 /// The demo household as of 10 Dec 2026 (accounts, so "Transactions" shows its search field).

@@ -8,8 +8,8 @@ use restgeld_store::StoreError;
 
 use super::ImportResultRow;
 
-/// The repository's new-issue form for import problems; `.github/ISSUE_TEMPLATE/import.yml`.
-const ISSUE_FORM: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new?template=import.yml&report=");
+/// The repository's issue form for import problems, in `.github/ISSUE_TEMPLATE/`.
+const ISSUE_FORM: &str = "import.yml";
 
 /// More lines than this are summed up: GitHub takes URLs up to about 8 KB.
 const MAX_LINES: usize = 20;
@@ -83,9 +83,8 @@ pub(crate) fn report(rows: &[ImportResultRow]) -> Option<String> {
     if lines.is_empty() {
         return None;
     }
-    let (version, os, arch) = (env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
     let mut out = vec![
-        format!("restgeld {version} ({os} {arch}), file import"),
+        format!("{}, file import", crate::issues::build()),
         "This report holds no file names, account names, amounts or texts from the files.".to_owned(),
     ];
     let more: usize = lines.iter().skip(MAX_LINES).map(|(_, n)| n).sum();
@@ -98,19 +97,9 @@ pub(crate) fn report(rows: &[ImportResultRow]) -> Option<String> {
     Some(out.join("\n"))
 }
 
-/// The address of the issue form with the report filled in.
+/// The address of the import issue form with the report filled in.
 pub(crate) fn issue_url(report: &str) -> String {
-    use std::fmt::Write as _;
-    let mut url = String::with_capacity(ISSUE_FORM.len() + report.len() * 3);
-    url.push_str(ISSUE_FORM);
-    for byte in report.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            url.push(char::from(byte));
-        } else {
-            let _ = write!(url, "%{byte:02X}");
-        }
-    }
-    url
+    crate::issues::form_url(ISSUE_FORM, &[("report", report)])
 }
 
 #[cfg(test)]
@@ -140,7 +129,7 @@ mod tests {
             assert!(!report.contains(private), "{private} in {report}");
         }
         let header = report.lines().next().unwrap();
-        assert!(header.starts_with(&format!("restgeld {} (", env!("CARGO_PKG_VERSION"))), "{header}");
+        assert_eq!(header, format!("{}, file import", crate::issues::build()));
     }
 
     // statement-import: Problem report / Link after a failed file

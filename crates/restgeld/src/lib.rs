@@ -9,6 +9,7 @@ pub mod errors;
 pub mod format;
 pub mod i18n;
 pub mod import;
+pub mod issues;
 pub mod logging;
 pub mod motion;
 pub mod screens;
