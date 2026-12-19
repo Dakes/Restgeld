@@ -47,6 +47,32 @@ pub enum InputError {
     NoStatements(Skipped),
 }
 
+/// English, with the system's or the ZIP library's message: for developers and logs that mask
+/// it, never for a report (those take the kind only).
+impl fmt::Display for InputError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable { message, .. } => write!(f, "not readable: {message}"),
+            Self::TooLarge { limit_mib } => write!(f, "larger than {limit_mib} MiB"),
+            Self::BrokenArchive(message) => write!(f, "broken archive: {message}"),
+            Self::NoStatements(skipped) if skipped.by_extension.is_empty() => f.write_str("empty archive"),
+            Self::NoStatements(skipped) => {
+                let entries: Vec<String> = skipped
+                    .by_extension
+                    .iter()
+                    .map(
+                        |(ext, n)| {
+                            if ext.is_empty() { format!("{n} × no extension") } else { format!("{n} × .{ext}") }
+                        },
+                    )
+                    .collect();
+                let formats: Vec<String> = skipped.formats.iter().map(ToString::to_string).collect();
+                write!(f, "no XML entry: {}", [entries, formats].concat().join(", "))
+            }
+        }
+    }
+}
+
 /// The entries of an archive without statements.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Skipped {

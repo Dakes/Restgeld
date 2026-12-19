@@ -170,7 +170,7 @@ pub fn camt_detail(booked: &[Vec<u8>], pending: &[Vec<u8>]) -> Vec<String> {
             let mut inputs = restgeld_camt::Inputs::default();
             restgeld_camt::add_bytes(&mut inputs, format!("{kind}-{index}"), document);
             let said = match (inputs.failures.first(), inputs.documents.first()) {
-                (Some(failure), _) => format!("not read: {}", masked(&failure.error)),
+                (Some(failure), _) => format!("not read: {}", masked(&failure.error.to_string())),
                 (None, Some(read)) => match &read.result {
                     Ok(statements) => format!(
                         "{} statements, {} bookings, {} pending left out",

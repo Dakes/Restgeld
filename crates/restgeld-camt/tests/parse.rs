@@ -280,6 +280,10 @@ fn zip_with_only_mt940_entries_is_reported() {
         formats: vec![OtherFormat::Mt940, OtherFormat::Pdf],
     };
     assert_eq!(inputs.failures[0].error, InputError::NoStatements(skipped));
+    assert_eq!(
+        inputs.failures[0].error.to_string(),
+        "no XML entry: 12 × .mt940, 1 × no extension, 1 × .pdf, MT940, PDF"
+    );
 }
 
 // statement-import: Accepted inputs / Empty ZIP
@@ -289,4 +293,5 @@ fn empty_zip_is_reported() {
     add_bytes(&mut inputs, "leer.zip".into(), &zip(&[]));
     assert_eq!(inputs.failures.len(), 1);
     assert_eq!(inputs.failures[0].error, InputError::NoStatements(Skipped::default()));
+    assert_eq!(inputs.failures[0].error.to_string(), "empty archive");
 }

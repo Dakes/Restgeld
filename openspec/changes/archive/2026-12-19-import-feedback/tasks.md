@@ -32,8 +32,11 @@
       `cx.open_url`; GPUI tests `zip_without_statements_gets_a_line_and_the_report_link`,
       `loose_mt940_file_is_named_and_a_good_import_offers_no_report`, and
       `dropped_format_fails_the_account` checks that a failed fetch gives no report
-- [ ] 2.5 Check in the running app (`--demo`) in German and English: the new texts of the
+- [x] 2.5 Check in the running app (`--demo`) in German and English: the new texts of the
       import area; retake the README screenshots of "Accounts", which show it
+      <!-- 2026-12-19: release build in Xvfb, both languages and themes; the four
+      docs/screenshots/*/accounts-*.png retaken (also show "Restgeld" capitalized). -->
+
 
 ## 3. Repository and docs
 
@@ -42,9 +45,12 @@
 - [x] 3.2 README and README.de "Export files": unreadable files are named with the reason and
       offer the report link; CHANGELOG entry under "Fixed" (import of a ZIP without XML
       showed nothing) and "Added" (report link)
-- [ ] 3.3 Run the checks of AGENTS.md: `cargo fmt --all --check`, `cargo clippy --workspace
+- [x] 3.3 Run the checks of AGENTS.md: `cargo fmt --all --check`, `cargo clippy --workspace
       --all-targets -- -D warnings`, `cargo test --workspace`,
       `npx @fission-ai/openspec validate --all --strict`
+      <!-- Every step of ci.yml, also the debug-log clippy and test runs, which CI first
+      failed on (InputError reached `masked` in error_log.rs; fixed with Display). -->
+
 
 ## Workflow follow-up
 
