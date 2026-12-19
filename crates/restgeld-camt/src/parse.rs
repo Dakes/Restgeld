@@ -5,6 +5,8 @@ use chrono::NaiveDate;
 use restgeld_core::{Balance, BalanceKind, Currency, Money, TransactionData};
 use roxmltree::{Document, Node};
 
+use crate::OtherFormat;
+
 /// One report (camt.052 `Rpt`) or statement (camt.053 `Stmt`) for one account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Statement {
@@ -37,6 +39,24 @@ pub enum CamtError {
     /// An amount in another currency than its account.
     #[error("amount in {amount} on an account in {account}")]
     MixedCurrency { account: String, amount: String },
+    /// A statement in a format restgeld recognises but does not read.
+    #[error("{0} statement, not CAMT")]
+    OtherFormat(OtherFormat),
+}
+
+impl CamtError {
+    /// What went wrong, without the details: those can quote a value of the document.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NotXml(_) => "not XML",
+            Self::Unsupported(_) => "not a supported statement format",
+            Self::Malformed(_) => "malformed statement",
+            Self::UnknownCurrency(_) => "unknown currency",
+            Self::MixedCurrency { .. } => "amount in another currency than its account",
+            Self::OtherFormat(OtherFormat::Mt940) => "MT940 statement",
+            Self::OtherFormat(OtherFormat::Pdf) => "PDF statement",
+        }
+    }
 }
 
 fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {

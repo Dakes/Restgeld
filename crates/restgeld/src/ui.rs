@@ -56,10 +56,14 @@ pub fn segmented(t: &Theme, id: impl Into<ElementId>, selected: usize, segments:
     let id = id.into();
     // Test selectors: "<id>" for the control and "<id>-<n>" for each segment.
     let sel = id.to_string();
+    // Segments that do not fit side by side go on to the next line; a single one wider than
+    // the space is cut short (account names on a card).
     let mut row = div()
         .id(id.clone())
         .debug_selector(move || sel.clone())
         .flex()
+        .flex_wrap()
+        .max_w_full()
         .p(px(3.))
         .gap(px(2.))
         .rounded(px(12.))
@@ -72,6 +76,9 @@ pub fn segmented(t: &Theme, id: impl Into<ElementId>, selected: usize, segments:
             div()
                 .id(ElementId::NamedInteger(format!("{id}-seg").into(), i as u64))
                 .debug_selector(move || seg_sel.clone())
+                .min_w_0()
+                .max_w_full()
+                .truncate()
                 .px(px(14.))
                 .py(px(7.))
                 .rounded(px(9.))

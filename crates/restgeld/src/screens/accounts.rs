@@ -47,7 +47,19 @@ macro_rules! on {
     }};
 }
 
-pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<RestgeldApp>) -> impl IntoElement {
+/// Narrowest width an account card should get, and the space between cards.
+const CARD_WIDTH: f32 = 300.;
+const CARD_GAP: f32 = 18.;
+
+/// Columns for `n` account cards in `width` px: as many as fit at [`CARD_WIDTH`], then as few
+/// as keep the rows equally full, so four cards stand 2 × 2 instead of 3 + 1.
+fn card_columns(n: usize, width: f32) -> usize {
+    let fit = ((width + CARD_GAP) / (CARD_WIDTH + CARD_GAP)).floor().max(1.) as usize;
+    let n = n.max(1);
+    n.div_ceil(n.div_ceil(fit))
+}
+
+pub fn render(app: &RestgeldApp, window: &mut Window, cx: &mut Context<RestgeldApp>) -> impl IntoElement {
     let t = app.theme;
     let lang = app.language;
     let ledger = &app.ledger;
@@ -107,8 +119,10 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
 
     let shown_cards_any = !shown_cards.is_empty();
 
-    // Account cards: as many per row as fit, each at least 300 px wide.
-    let mut cards = div().flex().flex_wrap().gap(px(18.));
+    // Account cards in equal columns; a short last row keeps the column width.
+    let width = crate::app::content_width(f32::from(window.viewport_size().width));
+    let columns = card_columns(ledger.accounts.len() + ledger.foreign.len(), width);
+    let mut cards = div().grid().grid_cols(columns as u16).gap(px(CARD_GAP));
     let checking: Vec<_> = ledger.accounts.iter().filter(|a| a.kind == AccountKind::Checking).collect();
     for acc in &ledger.accounts {
         let id = acc.id;
@@ -172,9 +186,9 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
         let title = card_title(app, acc, renaming.map(|r| r.input.clone()), cx);
         cards = cards.child(
             ui::card(&t)
-                .flex_grow(1.)
-                .flex_basis(px(300.))
-                .min_w(px(260.))
+                .debug_selector(move || format!("account-card-{}", id.0))
+                // A long name inside must not widen the grid column.
+                .min_w_0()
                 .p(px(22.))
                 .flex()
                 .flex_col()
@@ -323,6 +337,16 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
                 .child(t!("import.transfers", n = app.import.transfers_linked).to_string()),
         );
     }
+    // statement-import: Problem report. Only a click sends the report, to GitHub in the browser.
+    if let Some(report) = app.import.report().filter(|_| !app.import.running) {
+        let url = crate::import::report::issue_url(&report);
+        results = results.child(div().flex().child(ghost(
+            &t,
+            "import-report".into(),
+            t!("import.report").to_string(),
+            Box::new(move |_, _, cx| cx.open_url(&url)),
+        )));
+    }
 
     let banks = super::banks::section(app, cx).mt(px(22.));
 
@@ -447,9 +471,7 @@ fn foreign_card(
     ui::card(&t)
         .id(SharedString::from(format!("foreign-{}", id.0)))
         .debug_selector(move || format!("foreign-{}", id.0))
-        .flex_grow(1.)
-        .flex_basis(px(300.))
-        .min_w(px(260.))
+        .min_w_0()
         .p(px(22.))
         .flex()
         .flex_col()
@@ -685,6 +707,16 @@ mod tests {
     use super::*;
 
     const EUR: Currency = Currency::EUR;
+
+    #[test]
+    fn cards_fill_their_rows_evenly() {
+        // 1014 px fit three cards: four stand 2 × 2, five 3 + 2, three in one row.
+        assert_eq!([4, 5, 3, 7].map(|n| card_columns(n, 1014.)), [2, 3, 3, 3]);
+        // 1680 px fit five: four in one row, six as 3 + 3.
+        assert_eq!([4, 6, 10].map(|n| card_columns(n, 1680.)), [4, 3, 5]);
+        // A narrow window and an empty screen still get one column.
+        assert_eq!([card_columns(3, 200.), card_columns(0, 1014.)], [1, 1]);
+    }
 
     #[test]
     fn amounts_and_dates() {

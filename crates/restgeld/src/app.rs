@@ -25,8 +25,26 @@ use crate::{
     ui,
 };
 
+/// The app's name wherever a user sees it (app-shell: App name).
+pub const APP_NAME: &str = "Restgeld";
+
+/// The window's app ID, which launchers match with the desktop entry's `StartupWMClass`. It
+/// stays lower case like the binary, the icon and the data folders.
+pub const APP_ID: &str = "restgeld";
+
 /// Content stops growing at this width so lines stay readable on very large screens.
 pub const MAX_CONTENT_WIDTH: f32 = 1680.;
+
+/// Width of the navigation rail.
+pub const RAIL_WIDTH: f32 = 114.;
+
+/// Space left and right of the screen content.
+pub const MAIN_PAD_X: f32 = 36.;
+
+/// The width a screen's content gets in a window `viewport_width` px wide.
+pub fn content_width(viewport_width: f32) -> f32 {
+    (viewport_width - RAIL_WIDTH - 2. * MAIN_PAD_X).clamp(0., MAX_CONTENT_WIDTH)
+}
 
 /// Minimum password length (app-shell: First-run storage choice).
 pub const MIN_PASSWORD_LEN: usize = 8;
@@ -917,7 +935,7 @@ impl RestgeldApp {
                 })
         };
         let mut rail = div()
-            .w(px(114.))
+            .w(px(RAIL_WIDTH))
             .flex_none()
             .h_full()
             .bg(t.rail)
@@ -1065,7 +1083,7 @@ impl Render for RestgeldApp {
             .font_family(FONT_FAMILY)
             .text_size(px(15.))
             .text_color(t.ink)
-            .when(self.draws_title_bar(window), |d| d.child(ui::title_bar(&t, "restgeld", window)))
+            .when(self.draws_title_bar(window), |d| d.child(ui::title_bar(&t, APP_NAME, window)))
             .child(
                 div().flex().flex_1().min_h_0().child(self.rail(cx)).child(
                     div()
@@ -1078,7 +1096,7 @@ impl Render for RestgeldApp {
                                 .id("main")
                                 .size_full()
                                 .when(!fills_height, |d| self.main_scroll.track(d))
-                                .px(px(36.))
+                                .px(px(MAIN_PAD_X))
                                 .py(px(30.))
                                 .child(
                                     div()

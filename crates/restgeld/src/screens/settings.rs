@@ -530,6 +530,39 @@ pub fn render(app: &RestgeldApp, _window: &mut Window, cx: &mut Context<Restgeld
         .when(app.banking.registered(), |d| d.child(div().h(px(18.))).child(bank_section(app, cx)))
         .child(div().h(px(18.)))
         .child(forecast_section(app, cx))
+        // app-shell: App version, Problem report from the settings
+        .child(
+            div()
+                .pt(px(22.))
+                .pb(px(8.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(16.))
+                .text_size(px(13.))
+                .text_color(t.ink2)
+                .child(
+                    div()
+                        .id("app-version")
+                        .debug_selector(|| "app-version".into())
+                        .child(t!("settings.version", version = env!("CARGO_PKG_VERSION")).to_string()),
+                )
+                .child(
+                    div()
+                        .id("settings-report")
+                        .debug_selector(|| "settings-report".into())
+                        .text_color(t.accent)
+                        .cursor_pointer()
+                        .hover(gpui::Styled::underline)
+                        .on_click(|_, _, cx| {
+                            cx.open_url(&crate::issues::form_url(
+                                "problem.yml",
+                                &[("version", &crate::issues::build())],
+                            ));
+                        })
+                        .child(t!("settings.report").to_string()),
+                ),
+        )
 }
 
 /// The question before turning encryption off, naming the remembered PINs that go with it

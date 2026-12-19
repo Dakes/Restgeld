@@ -1,10 +1,12 @@
 //! Import flow (statement-import, accounts): read files in the background, ask for unknown
 //! accounts, store each file atomically, link transfers, refresh the cached ledger.
 
+pub(crate) mod report;
+
 use std::{collections::VecDeque, path::PathBuf};
 
 use gpui::{AppContext as _, Context, Entity, SharedString};
-use restgeld_camt::{Inputs, Statement};
+use restgeld_camt::{InputError, Inputs, Statement};
 use restgeld_core::{Account, AccountId, AccountKind, Balance, Currency, Transaction};
 use restgeld_store::{
     ConnectionId, FetchFormat, ImportBatch, LastImport, NewAccount, SettlementCandidate, Store, StoreError,
@@ -104,6 +106,10 @@ pub struct ImportResultRow {
     pub pending_skipped: usize,
     pub skipped: usize,
     pub errors: Vec<String>,
+    /// What kind of file it is, for the problem report ([`report::ZIP`], [`report::FILE`]).
+    pub what: &'static str,
+    /// The errors as the problem report tells them: kinds only, no file data.
+    pub problems: Vec<String>,
     /// Fetched from the bank named in `name` (bank-sync: Fetch result).
     pub fetched: bool,
     /// A new account of this connection's fetch: it waits for the new-account dialog, or after a
@@ -148,10 +154,13 @@ struct FetchSource {
     product_name: Option<String>,
 }
 
+/// Why a statement was not stored: the text for the screen and the line for the problem report.
+type Refusal = (String, &'static str);
+
 /// What a run of stored statements gives back to the UI thread.
 struct Stored {
-    /// Per statement: result row, account name, counts or the error text.
-    files: Vec<(usize, String, Result<restgeld_store::ImportCounts, String>)>,
+    /// Per statement: result row, account name, counts or why it was refused.
+    files: Vec<(usize, String, Result<restgeld_store::ImportCounts, Refusal>)>,
     linked: usize,
     /// Linking after the last statement failed.
     failed: Option<StoreError>,
@@ -164,7 +173,10 @@ impl Stored {
     fn not_opened(run: Vec<(Account, Queued)>, e: &StoreError) -> Self {
         let files = run
             .into_iter()
-            .map(|(account, q)| (q.row, account.name, Err(format!("{}: {}", q.file_name, errors::store_error(e)))))
+            .map(|(account, q)| {
+                let text = format!("{}: {}", q.file_name, errors::store_error(e));
+                (q.row, account.name, Err((text, report::store_error(e))))
+            })
             .collect();
         Self { files, linked: 0, failed: None, ledger: None }
     }
@@ -189,7 +201,7 @@ fn store_run(store: &mut Store, run: Vec<(Account, Queued)>, finish: bool, curre
             let result = match &q.fetch {
                 None => store
                     .import_batch(account.id, &batch)
-                    .map_err(|e| format!("{}: {}", q.file_name, errors::store_error(&e))),
+                    .map_err(|e| (format!("{}: {}", q.file_name, errors::store_error(&e)), report::store_error(&e))),
                 // One account's whole fetch as one statement, in one database transaction.
                 Some(source) => {
                     let fetch = AccountFetch {
@@ -198,7 +210,9 @@ fn store_run(store: &mut Store, run: Vec<(Account, Queued)>, finish: bool, curre
                         identifier: &source.listed,
                         at: &source.at,
                     };
-                    store.import_fetch(account.id, &fetch, &batch).map_err(|e| errors::store_error(&e))
+                    store
+                        .import_fetch(account.id, &fetch, &batch)
+                        .map_err(|e| (errors::store_error(&e), report::store_error(&e)))
                 }
             };
             (q.row, account.name, result)
@@ -270,21 +284,28 @@ pub struct ImportSession {
 }
 
 impl ImportSession {
-    /// A statement could not be stored; a fetched account counts as failed.
-    fn fail_row(&mut self, row: usize, message: String) {
+    /// A statement could not be stored; a fetched account counts as failed. `problem` is the
+    /// line for the problem report.
+    fn fail_row(&mut self, row: usize, message: String, problem: &str) {
         if self.rows[row].fetched {
             self.failed_accounts += 1;
         }
         self.rows[row].waiting = None;
         self.rows[row].errors.push(message);
+        self.rows[row].problems.push(problem.to_owned());
     }
 
-    fn row_for(&mut self, name: &str) -> usize {
+    fn row_for(&mut self, name: &str, what: &'static str) -> usize {
         if let Some(i) = self.rows.iter().position(|r| r.name == name && !r.fetched) {
             return i;
         }
-        self.rows.push(ImportResultRow { name: name.to_owned(), ..ImportResultRow::default() });
+        self.rows.push(ImportResultRow { name: name.to_owned(), what, ..ImportResultRow::default() });
         self.rows.len() - 1
+    }
+
+    /// The problem report of this import's files, if one failed (statement-import: Problem report).
+    pub fn report(&self) -> Option<String> {
+        report::report(&self.rows)
     }
 
     /// A row of its own for one fetched account.
@@ -308,17 +329,22 @@ impl ImportSession {
     /// left out (currency: Import in the app's currency).
     fn fill(&mut self, inputs: Inputs, currency: Currency) {
         for f in inputs.failures {
-            let i = self.row_for(&f.file_name);
-            self.rows[i].errors.push(errors::unreadable_file(&f.error));
+            let archive = matches!(f.error, InputError::BrokenArchive(_) | InputError::NoStatements(_));
+            let i = self.row_for(&f.file_name, if archive { report::ZIP } else { report::FILE });
+            self.rows[i].errors.extend(errors::input_error(&f.error));
+            self.rows[i].problems.push(report::input_error(&f.error));
         }
         for doc in inputs.documents {
             let label = doc.archive_name.clone().unwrap_or_else(|| doc.file_name.clone());
-            let i = self.row_for(&label);
+            let i = self.row_for(&label, if doc.archive_name.is_some() { report::ZIP } else { report::FILE });
             if doc.archive_name.is_some() {
                 self.rows[i].inner_files += 1;
             }
             match doc.result {
-                Err(e) => self.rows[i].errors.push(format!("{}: {}", doc.file_name, errors::camt_error(&e))),
+                Err(e) => {
+                    self.rows[i].errors.push(format!("{}: {}", doc.file_name, errors::camt_error(&e)));
+                    self.rows[i].problems.push(report::camt_error(&e));
+                }
                 Ok(statements) => {
                     for statement in statements {
                         if let Some(other) = statement.currency.filter(|c| *c != currency) {
@@ -329,6 +355,7 @@ impl ImportSession {
                                 setting = currency.code()
                             );
                             self.rows[i].errors.push(text.into_owned());
+                            self.rows[i].problems.push(report::OTHER_CURRENCY.to_owned());
                             continue;
                         }
                         self.queue.push_back(Queued {
@@ -455,7 +482,7 @@ impl RestgeldApp {
             // app's currency).
             if let Some(other) = account.statement.currency.filter(|c| *c != currency) {
                 let text = t!("import.fetch_currency", currency = other.code(), setting = currency.code());
-                self.import.fail_row(row, text.into_owned());
+                self.import.fail_row(row, text.into_owned(), report::OTHER_CURRENCY);
                 continue;
             }
             let unknown = matches!(
@@ -547,7 +574,7 @@ impl RestgeldApp {
                             currency = currency
                         )
                     };
-                    self.import.fail_row(q.row, text.into_owned());
+                    self.import.fail_row(q.row, text.into_owned(), report::ACCOUNT_CURRENCY);
                 }
                 Ok(Some(account)) => {
                     let q = self.import.queue.pop_front().expect("front exists");
@@ -610,7 +637,7 @@ impl RestgeldApp {
                 }
                 Err(e) => {
                     let q = self.import.queue.pop_front().expect("front exists");
-                    self.import.fail_row(q.row, errors::store_error(&e));
+                    self.import.fail_row(q.row, errors::store_error(&e), report::store_error(&e));
                 }
             }
         }
@@ -653,7 +680,7 @@ impl RestgeldApp {
                         row.accounts.push(account);
                     }
                 }
-                Err(message) => self.import.fail_row(index, message),
+                Err((message, problem)) => self.import.fail_row(index, message, problem),
             }
         }
         self.import.transfers_linked += stored.linked;
@@ -744,7 +771,7 @@ impl RestgeldApp {
             let mut keep = VecDeque::new();
             while let Some(q) = self.import.queue.pop_front() {
                 if q.statement.account_identifier == new.identifier {
-                    self.import.fail_row(q.row, errors::store_error(&e));
+                    self.import.fail_row(q.row, errors::store_error(&e), report::store_error(&e));
                 } else {
                     keep.push_back(q);
                 }

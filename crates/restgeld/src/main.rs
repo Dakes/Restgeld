@@ -8,7 +8,7 @@ use anyhow::{Context as _, bail};
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use restgeld::{
-    app::{AppEnv, RestgeldApp, requested_decorations},
+    app::{APP_ID, APP_NAME, AppEnv, RestgeldApp, requested_decorations},
     assets,
     banking::BankService,
     i18n::Language,
@@ -142,8 +142,8 @@ fn main() -> anyhow::Result<()> {
                 // Tiling desktops give windows a third or half of the screen; layouts adapt.
                 window_min_size: Some(size(px(600.), px(480.))),
                 window_decorations: Some(decorations),
-                app_id: Some("restgeld".into()),
-                titlebar: Some(gpui::TitlebarOptions { title: Some("restgeld".into()), ..Default::default() }),
+                app_id: Some(APP_ID.into()),
+                titlebar: Some(gpui::TitlebarOptions { title: Some(APP_NAME.into()), ..Default::default() }),
                 ..Default::default()
             },
             move |window, cx| {

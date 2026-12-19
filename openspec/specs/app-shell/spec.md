@@ -37,22 +37,22 @@ The "Detected" tab SHALL show a badge with the number of detections waiting for 
 - **THEN** the "Detected" tab shows no badge
 
 ### Requirement: Themes
-The app SHALL offer six themes: restgeld Light, restgeld Dark, Catppuccin Latte, Catppuccin Frappé, Catppuccin Macchiato and Catppuccin Mocha. The two restgeld themes SHALL be named in the UI language (German: restgeld Hell, restgeld Dunkel). The settings screen SHALL show each as a swatch. Choosing a theme SHALL restyle the whole window at once and SHALL persist across restarts.
+The app SHALL offer six themes: Restgeld Light, Restgeld Dark, Catppuccin Latte, Catppuccin Frappé, Catppuccin Macchiato and Catppuccin Mocha. The two Restgeld themes SHALL be named in the UI language (German: Restgeld Hell, Restgeld Dunkel). The settings screen SHALL show each as a swatch. Choosing a theme SHALL restyle the whole window at once and SHALL persist across restarts.
 
 #### Scenario: Change theme
 - **WHEN** the user picks "Catppuccin Mocha" in the settings
 - **THEN** every screen uses the Mocha palette without a restart
 
 #### Scenario: Theme survives restart
-- **WHEN** the user picked "restgeld Dark" and restarts the app
-- **THEN** the app opens in "restgeld Dark"
+- **WHEN** the user picked "Restgeld Dark" and restarts the app
+- **THEN** the app opens in "Restgeld Dark"
 
 ### Requirement: Default theme
-On first start the app SHALL choose restgeld Dark when the desktop reports a dark preference and restgeld Light otherwise.
+On first start the app SHALL choose Restgeld Dark when the desktop reports a dark preference and Restgeld Light otherwise.
 
 #### Scenario: Dark desktop
 - **WHEN** the app starts for the first time on a desktop that reports a dark appearance
-- **THEN** the theme is restgeld Dark
+- **THEN** the theme is Restgeld Dark
 
 ### Requirement: Interface language
 Every user-visible text, error messages included, SHALL come from a translation catalogue with German and English entries. On first start the language SHALL be German when the system locale starts with "de" and English otherwise. The user SHALL be able to switch language in the settings; the switch SHALL apply without restart and SHALL persist.
@@ -263,3 +263,32 @@ While a bank fetch runs or waits, an import runs, or a bank dialog (connecting, 
 #### Scenario: Fetch done
 - **WHEN** that fetch has ended
 - **THEN** the note is gone and the changes work as before
+
+### Requirement: App name
+Wherever a user sees the app's name, it SHALL be written "Restgeld": the window title, the title bar the app draws itself, the desktop entry that launchers and start menus search, and every text of the GUI in both languages. The binary, the app ID the launcher matches the window by, the icon name and the data folders SHALL keep the name `restgeld`, so existing installs keep their data and launcher entry.
+
+#### Scenario: Start menu
+- **WHEN** a Linux user types "rest" into the launcher after installing the AppImage
+- **THEN** the entry is listed as "Restgeld"
+
+#### Scenario: Window and texts
+- **WHEN** the app opens for the first time in German
+- **THEN** the window title is "Restgeld" and the welcome screen reads "Willkommen bei Restgeld"
+
+#### Scenario: Existing install
+- **WHEN** a user of an earlier version starts this one
+- **THEN** it opens the same database and settings as before
+
+### Requirement: App version
+The settings screen SHALL end with the app's name and the version of the running build, in both languages, so a user can tell which version runs without a terminal.
+
+#### Scenario: Version in the settings
+- **WHEN** the user of version 0.2.0 opens the settings and scrolls to the end
+- **THEN** the last line starts with "Restgeld 0.2.0"
+
+### Requirement: Problem report from the settings
+Next to the version, the settings SHALL offer a link that opens the project's general issue form on GitHub in the browser, with only the app's name, version, operating system and architecture filled in. Nothing SHALL leave the computer before the user clicks it.
+
+#### Scenario: Report link
+- **WHEN** the user of version 0.2.0 on Linux clicks "Report a problem on GitHub" in the settings
+- **THEN** the browser opens the new issue form with "Restgeld 0.2.0 (linux x86_64)" in its version field

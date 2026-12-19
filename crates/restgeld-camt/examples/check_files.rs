@@ -12,13 +12,25 @@ fn main() {
     let paths: Vec<String> = std::env::args().skip(1).collect();
     let inputs = restgeld_camt::read_paths(&paths);
     for f in &inputs.failures {
-        println!("FAILED to open a file: {}", f.error);
+        // The kind only: the system's and the ZIP library's messages are not ours to print.
+        let what = match &f.error {
+            restgeld_camt::InputError::Unreadable { kind, .. } => format!("not readable ({kind:?})"),
+            restgeld_camt::InputError::TooLarge { limit_mib } => format!("larger than {limit_mib} MiB"),
+            restgeld_camt::InputError::BrokenArchive(_) => "broken archive".to_owned(),
+            restgeld_camt::InputError::NoStatements(skipped) => {
+                let entries: Vec<String> =
+                    skipped.by_extension.iter().map(|(ext, n)| format!("{n} x .{ext}")).collect();
+                let formats: Vec<String> = skipped.formats.iter().map(ToString::to_string).collect();
+                format!("archive without XML: {} (recognised: {})", entries.join(", "), formats.join(", "))
+            }
+        };
+        println!("FAILED to open a file: {what}");
     }
     let mut accounts = std::collections::BTreeMap::<String, usize>::new();
     for (i, doc) in inputs.documents.iter().enumerate() {
         let from = if doc.archive_name.is_some() { "zip entry" } else { "file" };
         match &doc.result {
-            Err(e) => println!("document {i} ({from}): ERROR {e}"),
+            Err(e) => println!("document {i} ({from}): ERROR {}", e.kind()),
             Ok(statements) => {
                 for st in statements {
                     let n = accounts.len();

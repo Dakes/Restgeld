@@ -3,5 +3,8 @@
 mod input;
 mod parse;
 
-pub use input::{InputDocument, InputFailure, Inputs, add_bytes, decode_xml, read_paths};
+pub use input::{
+    InputDocument, InputError, InputFailure, Inputs, OtherFormat, Skipped, add_bytes, decode_xml, other_format,
+    read_paths,
+};
 pub use parse::{CamtError, Statement, parse_document};

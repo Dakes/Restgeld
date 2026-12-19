@@ -5,6 +5,30 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A failed import offers "Report the problem on GitHub": it opens a new issue with a short
+  report filled in, which holds only the kind of each error, never file names, accounts or
+  amounts.
+- The settings end with the version of Restgeld and a link to report a problem or an idea on
+  GitHub, with the version filled in.
+
+### Changed
+
+- The import area and the hints say that restgeld takes CAMT exports, which some banks just call
+  "XML".
+- The app is called "Restgeld" in the window title, the start menu and every text of the app,
+  the two own themes included. Data, settings and the launcher entry stay where they were.
+
+### Fixed
+
+- A ZIP without statements (for example only MT940 files) gave no result at all; now it gets a
+  line that says what it held. MT940 and PDF files are recognised and named, with the advice to
+  export CAMT instead.
+- With long account names, the choice of the account that settles a credit card ran out of its
+  card; its options now continue on the next line. Account cards fill their rows evenly, so four
+  stand 2 × 2 instead of three and one stretched across the screen.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added

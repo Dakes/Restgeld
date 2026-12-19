@@ -3,11 +3,12 @@
 use std::io::Write as _;
 
 use chrono::NaiveDate;
-use restgeld_camt::{CamtError, Inputs, add_bytes, decode_xml, parse_document};
+use restgeld_camt::{CamtError, InputError, Inputs, OtherFormat, Skipped, add_bytes, decode_xml, parse_document};
 use restgeld_core::{BalanceKind, Currency, Money};
 
 const GLS: &str = include_str!("fixtures/gls_like_v08.xml");
 const BATCH: &str = include_str!("fixtures/statement_v02_batch.xml");
+const MT940: &str = include_str!("fixtures/invented.sta");
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, day).unwrap()
@@ -241,4 +242,56 @@ fn loose_files_and_a_broken_one() {
     add_bytes(&mut inputs, "cut.xml".into(), &GLS.as_bytes()[..400]);
     assert!(inputs.documents[0].result.is_ok());
     assert!(matches!(inputs.documents[1].result, Err(CamtError::NotXml(_))));
+}
+
+// statement-import: Supported formats / Loose MT940 file
+#[test]
+fn loose_mt940_file_is_named_as_mt940() {
+    let mut inputs = Inputs::default();
+    add_bytes(&mut inputs, "umsaetze.txt".into(), MT940.as_bytes());
+    assert!(inputs.failures.is_empty());
+    assert_eq!(inputs.documents[0].result, Err(CamtError::OtherFormat(OtherFormat::Mt940)));
+}
+
+// statement-import: Supported formats / PDF statement
+#[test]
+fn loose_pdf_is_named_as_pdf() {
+    let mut inputs = Inputs::default();
+    add_bytes(&mut inputs, "Kontoauszug.pdf".into(), b"%PDF-1.7\n1 0 obj\n");
+    assert_eq!(inputs.documents[0].result, Err(CamtError::OtherFormat(OtherFormat::Pdf)));
+}
+
+// statement-import: Accepted inputs / ZIP without XML; Supported formats / ZIP of MT940 files
+#[test]
+fn zip_with_only_mt940_entries_is_reported() {
+    let mut entries: Vec<(String, &[u8])> =
+        (1..=12).map(|month| (format!("Umsaetze/2026-{month:02}.mt940"), MT940.as_bytes())).collect();
+    entries.push(("Umsaetze/".to_owned(), b"")); // a folder: not counted
+    entries.push(("LIESMICH".to_owned(), b"Umsaetze von Dezember"));
+    entries.push(("Hinweis.PDF".to_owned(), b"%PDF-1.4"));
+    let entries: Vec<(&str, &[u8])> = entries.iter().map(|(name, data)| (name.as_str(), *data)).collect();
+    let mut inputs = Inputs::default();
+    add_bytes(&mut inputs, "export.zip".into(), &zip(&entries));
+    assert!(inputs.documents.is_empty());
+    assert_eq!(inputs.failures.len(), 1);
+    assert_eq!(inputs.failures[0].file_name, "export.zip");
+    let skipped = Skipped {
+        by_extension: vec![("mt940".into(), 12), (String::new(), 1), ("pdf".into(), 1)],
+        formats: vec![OtherFormat::Mt940, OtherFormat::Pdf],
+    };
+    assert_eq!(inputs.failures[0].error, InputError::NoStatements(skipped));
+    assert_eq!(
+        inputs.failures[0].error.to_string(),
+        "no XML entry: 12 × .mt940, 1 × no extension, 1 × .pdf, MT940, PDF"
+    );
+}
+
+// statement-import: Accepted inputs / Empty ZIP
+#[test]
+fn empty_zip_is_reported() {
+    let mut inputs = Inputs::default();
+    add_bytes(&mut inputs, "leer.zip".into(), &zip(&[]));
+    assert_eq!(inputs.failures.len(), 1);
+    assert_eq!(inputs.failures[0].error, InputError::NoStatements(Skipped::default()));
+    assert_eq!(inputs.failures[0].error.to_string(), "empty archive");
 }

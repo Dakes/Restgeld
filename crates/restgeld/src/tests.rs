@@ -1,7 +1,7 @@
 //! GPUI tests of the application shell (app-shell spec scenarios).
 
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
-use restgeld_core::Currency;
+use restgeld_core::{AccountKind, Currency};
 use restgeld_store::{DbState, Passphrase, Store};
 
 use crate::{
@@ -256,6 +256,30 @@ fn theme_swatch_click_changes_theme(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-6");
     click(&mut cx, "theme-CtpMocha");
     assert_eq!(view.read_with(&cx, |a, _| a.theme.id), ThemeId::CtpMocha);
+}
+
+// app-shell: App version / Version in the settings; Problem report from the settings / Report link
+#[gpui::test]
+fn settings_end_with_the_app_version_and_a_report_link(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let f = Fixture::with_plain_db();
+    let (_view, mut cx) = f.open(cx);
+    cx.simulate_keystrokes("ctrl-6");
+    cx.run_until_parked();
+    let version = cx.debug_bounds("app-version").expect("the version line is shown");
+    let forecast = cx.debug_bounds("forecast-advanced").expect("the last section is shown");
+    assert!(version.top() > forecast.bottom(), "below the last section");
+    let text = rust_i18n::t!("settings.version", version = env!("CARGO_PKG_VERSION"));
+    assert_eq!(text, format!("Restgeld {}", env!("CARGO_PKG_VERSION")));
+
+    // statement-import's report link needs an error; this one is always there. A tall window
+    // shows the end of the settings, so the click lands on the link.
+    cx.simulate_resize(gpui::size(gpui::px(1320.), gpui::px(3000.)));
+    click(&mut cx, "settings-report");
+    let url = cx.opened_url().expect("the link opens the issue form");
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let build = format!("Restgeld%20{}%20%28{os}%20{arch}%29", env!("CARGO_PKG_VERSION"));
+    assert_eq!(url, format!("https://github.com/Dakes/Restgeld/issues/new?template=problem.yml&version={build}"));
 }
 
 // ------------------------------------------------------------------ setup
@@ -545,6 +569,105 @@ fn import_asks_for_a_new_account_then_stores_everything(cx: &mut TestAppContext)
     assert!(view.read_with(&cx, |a, _| a.import.asking.is_none()));
 }
 
+// app-shell: App name / Start menu, Window and texts
+#[test]
+fn desktop_entry_window_and_texts_say_restgeld_capitalized() {
+    let _lock = crate::i18n::locale_lock();
+    let entry = include_str!("../../../packaging/restgeld.desktop");
+    let value = |key: &str| entry.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('='));
+    assert_eq!(crate::app::APP_NAME, "Restgeld");
+    assert_eq!(value("Name"), Some(crate::app::APP_NAME));
+    // Lower case, so launchers keep matching the window and existing installs keep their icon.
+    assert_eq!(value("StartupWMClass"), Some(crate::app::APP_ID));
+    assert_eq!((crate::app::APP_ID, value("Icon"), value("Exec")), ("restgeld", Some("restgeld"), Some("restgeld")));
+    Language::De.activate();
+    assert_eq!(rust_i18n::t!("welcome.title"), "Willkommen bei Restgeld");
+    assert_eq!(ThemeId::RgDark.name(), "Restgeld Dunkel");
+    Language::En.activate();
+    assert_eq!(ThemeId::RgLight.name(), "Restgeld Light");
+    Language::De.activate();
+}
+
+/// Writes a ZIP with these entries next to the fixture's data and returns its path.
+fn zip_file(f: &Fixture, name: &str, entries: &[(&str, &[u8])]) -> std::path::PathBuf {
+    use std::io::Write as _;
+    let path = f.data_dir.parent().unwrap().join(name);
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (entry, data) in entries {
+        zip.start_file(*entry, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+    path
+}
+
+// statement-import: Accepted inputs / ZIP without XML; Import result / Nothing read;
+// Problem report / Link after a failed file, No personal data in the report
+#[gpui::test]
+fn zip_without_statements_gets_a_line_and_the_report_link(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let f = Fixture::with_plain_db();
+    let mt940 = std::fs::read(fixture("invented.sta")).unwrap();
+    let entries: Vec<(String, &[u8])> = (1..=12).map(|m| (format!("2026-{m:02}.mt940"), mt940.as_slice())).collect();
+    let entries: Vec<(&str, &[u8])> = entries.iter().map(|(name, data)| (name.as_str(), *data)).collect();
+    let path = zip_file(&f, "DE00123456780000000001_Erika_Mustermann.zip", &entries);
+    let (view, mut cx) = f.open(cx);
+    cx.simulate_keystrokes("ctrl-5");
+    cx.executor().allow_parking();
+    view.update(&mut cx, |a, cx| a.import_paths(vec![path], cx));
+    cx.run_until_parked();
+
+    let rows = view.read_with(&cx, |a, _| a.import.rows.clone());
+    assert_eq!(rows.len(), 1, "a line although nothing was read");
+    assert_eq!(rows[0].name, "DE00123456780000000001_Erika_Mustermann.zip");
+    assert_eq!(
+        rows[0].errors,
+        [
+            "Kein Kontoauszug darin, den Restgeld lesen kann. Übersprungen: 12 × .mt940.",
+            "Restgeld kann MT940 nicht lesen. Wähle beim Export CAMT, bei manchen Banken heißt das nur „XML“.",
+        ]
+    );
+    assert!(cx.debug_bounds("result-0").is_some());
+    click(&mut cx, "import-report");
+    let url = cx.opened_url().expect("the link opens the issue form");
+    let form = "https://github.com/Dakes/Restgeld/issues/new?template=import.yml&report=";
+    assert!(url.starts_with(form), "{url}");
+    assert!(
+        url.ends_with(
+            "ZIP%20archive%3A%20no%20statement%2C%2012%20entries%20skipped%20%2812%20%C3%97%20.mt940%2C%20MT940%29"
+        ),
+        "{url}"
+    );
+    for private in ["DE00", "Erika", "Mustermann"] {
+        assert!(!url.contains(private), "{private} in {url}");
+    }
+}
+
+// statement-import: Supported formats / Loose MT940 file; Problem report / Successful import
+#[gpui::test]
+fn loose_mt940_file_is_named_and_a_good_import_offers_no_report(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let f = Fixture::with_plain_db();
+    let (view, mut cx) = f.open(cx);
+    cx.simulate_keystrokes("ctrl-5");
+    import_gls(&view, &mut cx);
+    click(&mut cx, "new-account-ok");
+    assert!(view.read_with(&cx, |a, _| a.import.report()).is_none());
+    assert!(cx.debug_bounds("import-report").is_none(), "no link after a good import");
+
+    cx.executor().allow_parking();
+    view.update(&mut cx, |a, cx| a.import_paths(vec![fixture("invented.sta")], cx));
+    cx.run_until_parked();
+    let row = view.read_with(&cx, |a, _| a.import.rows[0].clone());
+    assert_eq!(
+        row.errors,
+        [
+            "invented.sta: Restgeld kann MT940 nicht lesen. Wähle beim Export CAMT, bei manchen Banken heißt das nur „XML“."
+        ]
+    );
+    assert!(cx.debug_bounds("import-report").is_some());
+}
+
 #[gpui::test]
 fn new_account_name_follows_kind_and_numbers_duplicates(cx: &mut TestAppContext) {
     let _lock = crate::i18n::locale_lock();
@@ -743,6 +866,70 @@ fn card_alone_is_linked_once_the_checking_account_arrives(cx: &mut TestAppContex
     let checking = accounts.iter().find(|a| a.kind == AccountKind::Checking).unwrap();
     let card = accounts.iter().find(|a| a.kind == AccountKind::CreditCard).unwrap();
     assert_eq!(card.settlement_account, Some(checking.id), "the only checking account settles the card");
+}
+
+// accounts: Credit-card settlement linking (the choice stays inside the card with long names)
+#[gpui::test]
+fn settlement_choice_with_long_names_stays_inside_the_card(cx: &mut TestAppContext) {
+    let _lock = crate::i18n::locale_lock();
+    let names = [
+        "Gemeinschaftskonto Erika und Max Mustermann",
+        "Haushaltskonto Musterstraße 12 in Beispielstadt",
+        "Rücklagen für Steuer und Versicherungen 2027",
+    ];
+    let f = Fixture::seeded(|s| {
+        for (i, name) in names.iter().enumerate() {
+            s.create_account(&restgeld_store::NewAccount {
+                identifier: format!("DE00GIRO{i}"),
+                name: (*name).into(),
+                kind: AccountKind::Checking,
+                settlement_account: None,
+                currency: Currency::EUR,
+            })
+            .unwrap();
+        }
+        s.create_account(&restgeld_store::NewAccount {
+            identifier: "DE00CARD".into(),
+            name: "Kreditkarte".into(),
+            kind: AccountKind::CreditCard,
+            settlement_account: None,
+            currency: Currency::EUR,
+        })
+        .unwrap();
+    });
+    let (view, mut cx) = f.open(cx);
+    cx.simulate_keystrokes("ctrl-5");
+    cx.run_until_parked();
+    let card =
+        view.read_with(&cx, |a, _| a.ledger.accounts.iter().find(|a| a.kind == AccountKind::CreditCard).unwrap().id);
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let bounds = cx.debug_bounds(leak(format!("account-card-{}", card.0))).expect("the card");
+    for selector in [format!("settle-{}", card.0), format!("settle-{}-2", card.0)] {
+        let inner = cx.debug_bounds(leak(selector.clone())).unwrap_or_else(|| panic!("{selector}"));
+        assert!(
+            inner.right() <= bounds.right(),
+            "{selector} ends at {:?}, the card at {:?}",
+            inner.right(),
+            bounds.right()
+        );
+    }
+    click(&mut cx, leak(format!("settle-{}-2", card.0)));
+    let settled = view.read_with(&cx, |a, _| a.ledger.account(card).unwrap().settlement_account);
+    let third = view.read_with(&cx, |a, _| a.ledger.accounts.iter().find(|a| a.name == names[2]).unwrap().id);
+    assert_eq!(settled, Some(third), "a wrapped segment still picks its account");
+
+    // accounts: Accounts screen (four cards where three fit stand 2 × 2, none stretched)
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
+    cx.run_until_parked();
+    let ids = view.read_with(&cx, |a, _| a.ledger.accounts.iter().map(|a| a.id.0).collect::<Vec<_>>());
+    let cards: Vec<_> = ids
+        .iter()
+        .map(|id| cx.debug_bounds(leak(format!("account-card-{id}"))).expect("every card is shown"))
+        .collect();
+    assert_eq!(cards.len(), 4);
+    assert_eq!((cards[0].top(), cards[0].left()), (cards[1].top(), cards[2].left()), "two rows of two");
+    assert!(cards[2].top() > cards[0].bottom());
+    assert!(cards.iter().all(|c| c.size.width == cards[0].size.width), "the last row is not stretched");
 }
 
 /// The demo household as of 10 Dec 2026 (accounts, so "Transactions" shows its search field).

@@ -6,6 +6,7 @@ members = ["crates/*"]
 version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/Dakes/Restgeld"
 rust-version = "1.100"
 # An application, not a library: nothing goes to crates.io.
 publish = false

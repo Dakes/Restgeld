@@ -1213,6 +1213,8 @@ fn dropped_format_fails_the_account(cx: &mut TestAppContext) {
     assert!(!banks.calls().iter().any(|c| matches!(c, Call::Fetch { .. })), "nothing asked");
     let row = rows(&view, &cx).remove(0);
     assert!(row.errors[0].contains("Format"), "{row:?}");
+    // statement-import: Problem report / Failed fetch (the bank card has the error log)
+    assert!(view.read_with(&cx, |a, _| a.import.report()).is_none());
 }
 
 // bank-sync: Complete or failed / One part unreadable
